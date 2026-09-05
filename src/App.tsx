@@ -27,7 +27,7 @@ import { AIRCRAFT, FT2M } from "./aircraft";
 import type { AircraftModelKey, FDRFrame, FlightJSON, FlightRecording, TerrainType } from "./types";
 
 const SPEEDS = [0.25, 0.5, 1, 2, 4];
-const VIEWS: ViewMode[] = ["CHASE", "SIDE", "TOWER", "COCKPIT", "ORBIT"];
+const VIEWS: ViewMode[] = ["CHASE", "COCKPIT", "TAIL_CAM", "WING_CAM", "SIDE", "TOWER", "CINEMATIC", "FREE"];
 
 function fmtClock(start: string | undefined, t: number) {
   const [h, m, s] = (start ?? "00:00:00").split(":").map((v) => parseInt(v, 10) || 0);
@@ -362,10 +362,13 @@ export default function App() {
         const p = SIM_PRESETS.find((pr) => pr.id === presetId) ?? SIM_PRESETS[0];
         initSimulator(p, simModelKey, simTerrain);
       } else if (e.code === "Digit1") setView("CHASE");
-      else if (e.code === "Digit2") setView("SIDE");
-      else if (e.code === "Digit3") setView("TOWER");
-      else if (e.code === "Digit4") setView("COCKPIT");
-      else if (e.code === "Digit5") setView("ORBIT");
+      else if (e.code === "Digit2") setView("COCKPIT");
+      else if (e.code === "Digit3") setView("TAIL_CAM");
+      else if (e.code === "Digit4") setView("WING_CAM");
+      else if (e.code === "Digit5") setView("SIDE");
+      else if (e.code === "Digit6") setView("TOWER");
+      else if (e.code === "Digit7") setView("CINEMATIC");
+      else if (e.code === "Digit8") setView("FREE");
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
@@ -675,7 +678,7 @@ export default function App() {
         <span className="text-[11px] font-sans font-bold text-black">VIEW:</span>
         {VIEWS.map((v) => (
           <button key={v} className={`btn95 ${view === v ? "active" : ""}`} onClick={() => setView(v)}>
-            {v}
+            {v === "TAIL_CAM" ? "TAIL" : v === "WING_CAM" ? "WING" : v}
           </button>
         ))}
 
@@ -1178,8 +1181,9 @@ export default function App() {
                 <div><span className="font-bold bg-[#eee] px-1 border">SPACE / B</span> : Spoilers / Wheel Brakes</div>
                 <div><span className="font-bold bg-[#eee] px-1 border">P</span> : Toggle Autopilot</div>
                 <div><span className="font-bold bg-[#eee] px-1 border">R</span> : Quick Reset Flight</div>
-                <div><span className="font-bold bg-[#eee] px-1 border">1 – 5</span> : Views (Chase, Side, Tower, Cockpit, Orbit)</div>
-                <div><span className="font-bold bg-[#eee] px-1 border">MOUSE</span> : Click & Drag Yoke / Rudder</div>
+                <div><span className="font-bold bg-[#eee] px-1 border">1 – 8</span> : Views (Chase, Cockpit, Tail, Wing, Side, Tower, Cine, Free)</div>
+                <div><span className="font-bold bg-[#eee] px-1 border">DRAG MOUSE</span> : 360° Orbit Camera Grab (Chase, Free)</div>
+                <div><span className="font-bold bg-[#eee] px-1 border">SCROLL WHEEL</span> : Camera Zoom In / Out</div>
               </div>
               <div className="bg-[#f0f4f8] p-2 border border-[#c0d0e0] font-sans text-[11px] leading-relaxed text-[#1a3a6b]">
                 <strong>FLIGHT TIPS:</strong> On final approach, keep indicated airspeed around 135–145 kts with flaps 20–30°. At 30 ft above the runway, pull stick gently aft to flare and bring throttles to idle. Touch down on main gear, then deploy spoilers for maximum wheel braking!

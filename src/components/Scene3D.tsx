@@ -6,7 +6,7 @@ import type { AircraftModel, FDRFrame, FlightRecording, TerrainType } from "../t
 import { AIRCRAFT, D2R, FT2M } from "../aircraft";
 import { sampleAt } from "../physics";
 
-export type ViewMode = "CHASE" | "SIDE" | "TOWER" | "COCKPIT" | "ORBIT";
+export type ViewMode = "CHASE" | "COCKPIT" | "TAIL_CAM" | "WING_CAM" | "SIDE" | "TOWER" | "CINEMATIC" | "FREE";
 
 const FUSELAGE_LEN: Record<string, number> = { A300: 54, B737: 39, A320: 37.5, MD11: 61, B747: 70 };
 
@@ -21,7 +21,9 @@ function mulberry32(seed: number) {
   };
 }
 
-// ---------------- Aircraft builder (Modular Piece-by-Piece Architecture) ----------------
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+// ---------------- Aircraft builder (Piece-by-Piece Modular Infrastructure) ----------------
 interface AircraftParts {
   group: THREE.Group;
   noseGroup: THREE.Group;
@@ -132,7 +134,6 @@ export function buildAircraft(model: AircraftModel): AircraftParts {
   const wingL = new THREE.Group();
   const wingR = new THREE.Group();
 
-  // Wing panels
   const wLMesh = new THREE.Mesh(wingGeo, matWing);
   wLMesh.rotation.order = "ZYX";
   wLMesh.rotation.x = -Math.PI / 2;
@@ -546,22 +547,194 @@ function Airport({ elevM }: { elevM: number }) {
   );
 }
 
-// ---------------- Crash & Ground Impact Effects ----------------
+// ---------------- Independent Particle Planes Explosion System ----------------
+// Explosions are attached to independent billboard particle planes in world space (NOT plane location!)
+interface ParticlePlaneItem {
+  active: boolean;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  rot: number;
+  rotSpeed: number;
+  scale: number;
+  baseScale: number;
+  maxScale: number;
+  age: number;
+  life: number;
+  color: THREE.Color;
+}
+
+const EP = 70; // 70 independent particle planes
+function ParticlePlanesExplosion({ rec, timeRef }: { rec: FlightRecording; timeRef: React.MutableRefObject<number> }) {
+  const meshRef = useRef<THREE.InstancedMesh>(null);
+  const { camera } = useThree();
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+  const particles = useRef<ParticlePlaneItem[]>([]);
+  const lastEmitTime = useRef(-1);
+  const hasInitialBurst = useRef(false);
+
+  useEffect(() => {
+    particles.current = Array.from({ length: EP }, () => ({
+      active: false,
+      pos: new THREE.Vector3(),
+      vel: new THREE.Vector3(),
+      rot: 0,
+      rotSpeed: 0,
+      scale: 1,
+      baseScale: 2,
+      maxScale: 24,
+      age: 0,
+      life: 4.5,
+      color: new THREE.Color(),
+    }));
+    hasInitialBurst.current = false;
+    lastEmitTime.current = -1;
+  }, [rec]);
+
+  useFrame((_, delta) => {
+    const t = timeRef.current;
+    const mesh = meshRef.current;
+    if (!mesh) return;
+
+    const crashT = rec.crashTime;
+    const isCatastrophic = crashT !== undefined && (sampleAt(rec, crashT).hasFireball ?? true);
+
+    // Initial burst at the collision site in world space
+    if (isCatastrophic && t >= crashT && !hasInitialBurst.current) {
+      hasInitialBurst.current = true;
+      const f = sampleAt(rec, crashT);
+      const groundY = rec.terrainElevation * FT2M;
+
+      for (let i = 0; i < 40; i++) {
+        const p = particles.current[i];
+        p.active = true;
+        p.age = 0;
+        p.life = 3.5 + Math.random() * 3.0;
+        p.baseScale = 3 + Math.random() * 4;
+        p.maxScale = 18 + Math.random() * 22;
+        p.rot = Math.random() * Math.PI * 2;
+        p.rotSpeed = (Math.random() - 0.5) * 1.5;
+
+        // Position at impact location in world space
+        p.pos.set(
+          f.x + (Math.random() - 0.5) * 12,
+          groundY + 1.5 + Math.random() * 4,
+          -f.y + (Math.random() - 0.5) * 12
+        );
+
+        // Radial dispersion + thermal buoyancy upwards
+        const hdg = f.hdg * D2R;
+        const forwardSpeed = f.gs * 0.5144 * 0.35;
+        p.vel.set(
+          Math.sin(hdg) * forwardSpeed + (Math.random() - 0.5) * 15,
+          4 + Math.random() * 9,
+          -Math.cos(hdg) * forwardSpeed + (Math.random() - 0.5) * 15
+        );
+      }
+    }
+
+    // Continuous trailing fire particle planes as wreckage skids across ground
+    if (isCatastrophic && t >= (crashT ?? 0) && t - (crashT ?? 0) < 10.0) {
+      if (t - lastEmitTime.current > 0.14) {
+        lastEmitTime.current = t;
+        const f = sampleAt(rec, t);
+        const groundY = rec.terrainElevation * FT2M;
+
+        if (f.gs > 8) {
+          for (let k = 40; k < EP; k++) {
+            const p = particles.current[k];
+            if (!p.active || p.age >= p.life) {
+              p.active = true;
+              p.age = 0;
+              p.life = 2.8 + Math.random() * 2.2;
+              p.baseScale = 2.5 + Math.random() * 3;
+              p.maxScale = 14 + Math.random() * 16;
+              p.rot = Math.random() * Math.PI * 2;
+              p.rotSpeed = (Math.random() - 0.5) * 2;
+              p.pos.set(f.x + (Math.random() - 0.5) * 8, groundY + 1.5 + Math.random() * 2, -f.y + (Math.random() - 0.5) * 8);
+              p.vel.set((Math.random() - 0.5) * 6, 3.5 + Math.random() * 6, (Math.random() - 0.5) * 6);
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // Update and render particle planes in world space
+    const dt = Math.min(0.08, delta);
+    for (let i = 0; i < EP; i++) {
+      const p = particles.current[i];
+      if (!p.active) {
+        dummy.position.set(0, -2000, 0);
+        dummy.scale.setScalar(0.0001);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+        continue;
+      }
+
+      p.age += dt;
+      if (p.age >= p.life) {
+        p.active = false;
+        continue;
+      }
+
+      // Physics of particle planes: thermal buoyancy up, air drag damping horizontal
+      p.vel.y += 3.2 * dt;
+      p.vel.x *= Math.pow(0.86, dt * 60);
+      p.vel.z *= Math.pow(0.86, dt * 60);
+      p.pos.addScaledVector(p.vel, dt);
+      p.rot += p.rotSpeed * dt;
+
+      // Expansion
+      const prog = p.age / p.life;
+      p.scale = p.baseScale + (p.maxScale - p.baseScale) * Math.pow(prog, 0.45);
+
+      // Color transition: incandescent white-yellow -> intense flame orange -> dark smoke
+      if (prog < 0.25) {
+        p.color.setHSL(0.12 - 0.05 * (prog / 0.25), 1.0, 0.85 - 0.3 * (prog / 0.25));
+      } else if (prog < 0.65) {
+        const k = (prog - 0.25) / 0.4;
+        p.color.setHSL(0.07 - 0.04 * k, 1.0, 0.55 - 0.35 * k);
+      } else {
+        const k = (prog - 0.65) / 0.35;
+        p.color.setHSL(0.03, 0.3 * (1 - k), 0.2 * (1 - k));
+      }
+
+      // Orient particle plane to face the camera (billboard)
+      dummy.position.copy(p.pos);
+      dummy.scale.setScalar(p.scale);
+      dummy.quaternion.copy(camera.quaternion);
+      dummy.rotateZ(p.rot);
+      dummy.updateMatrix();
+
+      mesh.setMatrixAt(i, dummy.matrix);
+      mesh.setColorAt(i, p.color);
+    }
+
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  });
+
+  return (
+    <instancedMesh ref={meshRef} args={[undefined, undefined, EP]}>
+      <circleGeometry args={[1, 10]} />
+      <meshBasicMaterial transparent opacity={0.88} depthWrite={false} blending={THREE.AdditiveBlending} />
+    </instancedMesh>
+  );
+}
+
+// ---------------- Ground Smoke & Dissipating Clouds ----------------
 function CrashEffects({ rec, timeRef, model }: { rec: FlightRecording; timeRef: React.MutableRefObject<number>; model: AircraftModel }) {
   const crashT = rec.crashTime;
   const crashFrame = useMemo(() => (crashT !== undefined ? sampleAt(rec, crashT) : null), [rec, crashT]);
   const groupRef = useRef<THREE.Group>(null);
-  const fireRef = useRef<THREE.Mesh>(null);
-  const fire2Ref = useRef<THREE.Mesh>(null);
   const smokeRef = useRef<THREE.InstancedMesh>(null);
   const debrisRef = useRef<THREE.InstancedMesh>(null);
   const scorchRef = useRef<THREE.Mesh>(null);
-  const wreckRef = useRef<THREE.Group>(null);
   const SM = 60, DB = 70;
 
   const rnd = useMemo(() => {
     const r = mulberry32(99);
-    const smoke = Array.from({ length: SM }, () => ({ dx: (r() - 0.5) * 60, dz: (r() - 0.5) * 60, vy: 6 + r() * 12, ph: r() * 8, sz: 8 + r() * 18, drift: (r() - 0.5) * 6 }));
+    const smoke = Array.from({ length: SM }, () => ({ dx: (r() - 0.5) * 60, dz: (r() - 0.5) * 60, vy: 5 + r() * 10, ph: r() * 8, sz: 8 + r() * 18, drift: (r() - 0.5) * 6 }));
     const debris = Array.from({ length: DB }, () => ({ vx: (r() - 0.5) * 90, vy: 15 + r() * 55, vz: (r() - 0.5) * 90, rx: r() * 6, ry: r() * 6, sz: 0.8 + r() * 3.5, spin: (r() - 0.5) * 10 }));
     return { smoke, debris };
   }, []);
@@ -581,28 +754,6 @@ function CrashEffects({ rec, timeRef, model }: { rec: FlightRecording; timeRef: 
     const curFrame = sampleAt(rec, t);
     const px = curFrame.x, pz = -curFrame.y;
     g.position.set(px, groundY, pz);
-
-    // Dynamic fire burning on moving fragments and extinguishing over time
-    const f = fireRef.current!, f2 = fire2Ref.current!;
-    const shouldFireball = crashFrame.hasFireball ?? (crashFrame.vs < -1800);
-    const fireLife = 12.0;
-    if (shouldFireball && dtc < fireLife) {
-      const k = dtc / fireLife;
-      const decay = Math.max(0, 1 - k);
-      const s = (8 + 24 * Math.pow(Math.min(1, dtc / 1.5), 0.5)) * decay;
-      f.visible = true;
-      f.scale.setScalar(s);
-      f.position.set(0, s * 0.4, 0);
-      (f.material as THREE.MeshBasicMaterial).opacity = 0.9 * decay;
-      (f.material as THREE.MeshBasicMaterial).color.setHSL(0.07 - 0.05 * k, 1, 0.55 - 0.25 * k);
-      f2.visible = true;
-      f2.scale.setScalar(s * 0.65);
-      f2.position.set((Math.random() - 0.5) * 2, s * 0.35, (Math.random() - 0.5) * 2);
-      (f2.material as THREE.MeshBasicMaterial).opacity = 0.85 * decay;
-    } else {
-      f.visible = false;
-      f2.visible = false;
-    }
 
     // Ground Smoke & Dust - rises, drifts with wind, and completely disappears!
     const sm = smokeRef.current!;
@@ -647,25 +798,12 @@ function CrashEffects({ rec, timeRef, model }: { rec: FlightRecording; timeRef: 
     const scs = Math.min(1, dtc / 1.5);
     sc.scale.set(1 + scs * 2.5, 1 + scs * 1.4, 1);
     sc.position.set(0, 0.4, 0);
-
-    // Wreckage Structure
-    const w = wreckRef.current!;
-    w.visible = dtc > 0.4 && shouldFireball;
-    w.position.set(0, 0, 0);
   });
 
   if (!crashFrame) return null;
   const L = FUSELAGE_LEN[model.key] ?? 45;
   return (
     <group ref={groupRef} visible={false}>
-      <mesh ref={fireRef}>
-        <sphereGeometry args={[1, 14, 12]} />
-        <meshBasicMaterial color="#ff8a00" transparent opacity={0.9} depthWrite={false} />
-      </mesh>
-      <mesh ref={fire2Ref}>
-        <sphereGeometry args={[1, 12, 10]} />
-        <meshBasicMaterial color="#ffd23a" transparent opacity={0.9} depthWrite={false} />
-      </mesh>
       <instancedMesh ref={smokeRef} args={[undefined, undefined, SM]}>
         <sphereGeometry args={[1, 8, 6]} />
         <meshLambertMaterial color="#2a2a2c" transparent opacity={0.7} depthWrite={false} />
@@ -678,24 +816,6 @@ function CrashEffects({ rec, timeRef, model }: { rec: FlightRecording; timeRef: 
         <circleGeometry args={[L * 1.2, 24]} />
         <meshBasicMaterial color="#141210" transparent opacity={0.85} />
       </mesh>
-      <group ref={wreckRef} visible={false}>
-        <mesh position={[0, 2.5, 0]} rotation={[0.1, 0, 0.35]}>
-          <cylinderGeometry args={[L * 0.05, L * 0.05, L * 0.35, 12]} />
-          <meshLambertMaterial color="#5a5250" />
-        </mesh>
-        <mesh position={[L * 0.25, 1.5, L * 0.3]} rotation={[0.4, 1.1, 0.2]}>
-          <boxGeometry args={[L * 0.35, 1.2, L * 0.09]} />
-          <meshLambertMaterial color="#6a6462" />
-        </mesh>
-        <mesh position={[-L * 0.3, 1.5, -L * 0.15]} rotation={[-0.3, 0.6, 0.5]}>
-          <boxGeometry args={[L * 0.28, 1.2, L * 0.09]} />
-          <meshLambertMaterial color="#6a6462" />
-        </mesh>
-        <mesh position={[L * 0.1, 2, -L * 0.35]} rotation={[0.2, 0.3, 1.2]}>
-          <cylinderGeometry args={[L * 0.03, L * 0.045, L * 0.2, 12]} />
-          <meshLambertMaterial color="#4a4644" />
-        </mesh>
-      </group>
     </group>
   );
 }
@@ -710,7 +830,6 @@ function SeparatedParts({ rec, timeRef, model }: { rec: FlightRecording; timeRef
   const hStabRRef = useRef<THREE.Group>(null);
   const noseRef = useRef<THREE.Group>(null);
 
-  // Dynamic piece-by-piece detachment detection
   const finStart = useMemo(() => {
     const ev = rec.events.find((e) => e.text.includes("VERTICAL STABILIZER") || e.text.includes("BREAKUP"));
     if (ev) return { t: ev.t, frame: sampleAt(rec, ev.t) };
@@ -913,16 +1032,24 @@ function SeparatedParts({ rec, timeRef, model }: { rec: FlightRecording; timeRef
   );
 }
 
-// ---------------- Aircraft + camera + Live Ground Friction Sparks & Water Spray ----------------
+// ---------------- Aircraft + Draggable Interactive Orbit Camera + Vibrations ----------------
 function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
   rec: FlightRecording; timeRef: React.MutableRefObject<number>; model: AircraftModel; view: ViewMode;
   onCamInfo?: (dist: number) => void;
 }) {
   const parts = useMemo(() => buildAircraft(model), [model]);
-  const { camera } = useThree();
+  const { camera, gl } = useThree();
   const camPos = useRef(new THREE.Vector3());
   const camTarget = useRef(new THREE.Vector3());
   const init = useRef(false);
+
+  // Interactive mouse drag orbit angles & zoom distance
+  const orbitYaw = useRef(0);
+  const orbitPitch = useRef(0.2);
+  const orbitDist = useRef(1.0);
+  const isDragging = useRef(false);
+  const lastMousePos = useRef({ x: 0, y: 0 });
+
   const smokeTrail = useRef<THREE.InstancedMesh>(null);
   const sparksTrail = useRef<THREE.InstancedMesh>(null);
   const waterSprayTrail = useRef<THREE.InstancedMesh>(null);
@@ -940,10 +1067,53 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     return new THREE.Vector3(f.x + Math.cos(hdg) * 900 + 300, rec.terrainElevation * FT2M + 45, -f.y + Math.sin(hdg) * 900 - 200);
   }, [rec]);
 
+  // Interactive Mouse Dragging to rotate / grab camera & Wheel to zoom
+  useEffect(() => {
+    const el = gl.domElement;
+    const onDown = (e: PointerEvent) => {
+      isDragging.current = true;
+      lastMousePos.current = { x: e.clientX, y: e.clientY };
+    };
+    const onMove = (e: PointerEvent) => {
+      if (!isDragging.current) return;
+      const dx = e.clientX - lastMousePos.current.x;
+      const dy = e.clientY - lastMousePos.current.y;
+      lastMousePos.current = { x: e.clientX, y: e.clientY };
+      orbitYaw.current -= dx * 0.007;
+      orbitPitch.current = clamp(orbitPitch.current + dy * 0.007, -1.35, 1.35);
+    };
+    const onUp = () => {
+      isDragging.current = false;
+    };
+    const onWheel = (e: WheelEvent) => {
+      orbitDist.current = clamp(orbitDist.current * (1 + e.deltaY * 0.0012), 0.35, 4.0);
+    };
+
+    el.addEventListener("pointerdown", onDown);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    el.addEventListener("wheel", onWheel, { passive: true });
+
+    return () => {
+      el.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      el.removeEventListener("wheel", onWheel);
+    };
+  }, [gl]);
+
+  // Reset orbit parameters when switching views
   useEffect(() => {
     init.current = false;
     trailPts.current = [];
     scrapeTrail.current = [];
+    if (view === "CHASE") {
+      orbitYaw.current = 0;
+      orbitPitch.current = 0.2;
+      orbitDist.current = 1.0;
+    } else if (view === "FREE") {
+      orbitDist.current = 1.2;
+    }
   }, [rec, view]);
 
   useFrame(({ clock }) => {
@@ -954,7 +1124,6 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     const groundY = rec.terrainElevation * FT2M;
     const r = parts.L * 0.052;
 
-    // Accurate ground height and gear collapse tilt
     const hasWorkingGear = f.gear && ((f.gearIntact?.left ?? true) || (f.gearIntact?.right ?? true));
     const gearH = r * 2.0;
     const bellyH = r * 0.95;
@@ -986,7 +1155,7 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
       g.rotation.x += Math.cos(clock.elapsedTime * 1.4) * 0.015;
     }
 
-    // Aircraft and broken fuselage ALWAYS remain visible (never disappear!)
+    // Aircraft NEVER vanishes into thin air!
     g.visible = true;
 
     // Piece-by-piece structural visibility based on physics damage
@@ -1134,55 +1303,146 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
       sm.instanceMatrix.needsUpdate = true;
     }
 
-    // Camera view setup
+    // =========================================================================
+    // ---------- ADVANCED CAMERA SYSTEM (CHASE ORBIT, COCKPIT, TAIL, CINEMATIC)
+    // =========================================================================
     const hdg = f.hdg * D2R;
     const fwd = new THREE.Vector3(Math.sin(hdg), 0, -Math.cos(hdg));
     const right = new THREE.Vector3(Math.cos(hdg), 0, Math.sin(hdg));
     const acPos = g.position.clone();
     let desired = new THREE.Vector3(), target = acPos.clone();
     const Ls = parts.L;
+    const half = model.span / 2;
+    const q = new THREE.Quaternion().setFromEuler(g.rotation);
+
     if (view === "CHASE") {
-      desired = acPos.clone().addScaledVector(fwd, -Ls * 2.6).addScaledVector(right, -Ls * 0.9).add(new THREE.Vector3(0, Ls * 0.55, 0));
+      // Draggable Interactive Orbit Chase Camera
+      const d = Ls * 2.6 * orbitDist.current;
+      const cy = Math.cos(orbitPitch.current);
+      const sy = Math.sin(orbitPitch.current);
+      const totalHdg = hdg + orbitYaw.current;
+      desired = acPos.clone().add(new THREE.Vector3(
+        -Math.sin(totalHdg) * d * cy,
+        sy * d + Ls * 0.45,
+        Math.cos(totalHdg) * d * cy
+      ));
+      target = acPos.clone().add(new THREE.Vector3(0, Ls * 0.15, 0));
+    } else if (view === "FREE") {
+      // 360-Degree Free Spherical Orbit Inspection
+      const d = Ls * 2.8 * orbitDist.current;
+      const cy = Math.cos(orbitPitch.current);
+      const sy = Math.sin(orbitPitch.current);
+      desired = acPos.clone().add(new THREE.Vector3(
+        Math.sin(orbitYaw.current) * d * cy,
+        sy * d + Ls * 0.35,
+        Math.cos(orbitYaw.current) * d * cy
+      ));
+      target = acPos.clone();
+    } else if (view === "COCKPIT") {
+      // Captain's seat inside cockpit looking through windshield
+      const eye = new THREE.Vector3(-r * 0.35, r * 0.52, -(Ls * 0.31 + Ls * 0.05)).applyQuaternion(q);
+      desired = acPos.clone().add(eye);
+      const look = new THREE.Vector3(0, -0.04, -1000).applyQuaternion(q);
+      target = desired.clone().add(look);
+    } else if (view === "TAIL_CAM") {
+      // Fin-tip mounted camera looking forward down the fuselage & wings
+      const fRootZ = Ls * 0.31 + Ls * 0.02;
+      const tailTip = new THREE.Vector3(0, r * 0.8 + (Ls * 0.15) * 1.05, fRootZ + (Ls * 0.16) * 0.4).applyQuaternion(q);
+      desired = acPos.clone().add(tailTip);
+      const look = new THREE.Vector3(0, -r * 0.25, -Ls * 0.5).applyQuaternion(q);
+      target = acPos.clone().add(look);
+    } else if (view === "WING_CAM") {
+      // Passenger window view over left wing & engine
+      const winPos = new THREE.Vector3(-r * 1.02, r * 0.32, -Ls * 0.05).applyQuaternion(q);
+      desired = acPos.clone().add(winPos);
+      const look = new THREE.Vector3(-half * 0.7, -r * 0.25, -Ls * 0.02).applyQuaternion(q);
+      target = desired.clone().add(look);
     } else if (view === "SIDE") {
       desired = acPos.clone().addScaledVector(right, Ls * 3.2).addScaledVector(fwd, -Ls * 0.6).add(new THREE.Vector3(0, Ls * 0.35, 0));
-    } else if (view === "ORBIT") {
-      const a = t * 0.15;
-      desired = acPos.clone().add(new THREE.Vector3(Math.cos(a) * Ls * 3, Ls * 0.8, Math.sin(a) * Ls * 3));
+      target = acPos.clone();
     } else if (view === "TOWER") {
       desired = towerPos.clone();
-    } else {
-      // Cockpit
-      const q = new THREE.Quaternion().setFromEuler(g.rotation);
-      const nosePos = new THREE.Vector3(0, Ls * 0.052 * 0.6, -Ls * 0.42).applyQuaternion(q);
-      desired = acPos.clone().add(nosePos);
-      const look = new THREE.Vector3(0, 0, -1000).applyQuaternion(q);
-      target = desired.clone().add(look);
-    }
-    desired.y = Math.max(desired.y, groundY + 3);
-
-    if (!init.current) { camPos.current.copy(desired); camTarget.current.copy(target); init.current = true; }
-    const k = view === "COCKPIT" ? 1 : view === "TOWER" ? 1 : 0.08;
-    camPos.current.lerp(desired, k);
-    camTarget.current.lerp(target, view === "COCKPIT" ? 1 : 0.25);
-
-    // Dynamic Camera Shake
-    if (rec.crashTime !== undefined) {
-      const dtc = t - rec.crashTime;
-      if (dtc > 0 && dtc < 1.6 && view !== "TOWER") {
-        const a = (1.6 - dtc) * 3;
-        camPos.current.add(new THREE.Vector3((Math.random() - 0.5) * a, (Math.random() - 0.5) * a, (Math.random() - 0.5) * a));
+      target = acPos.clone();
+    } else if (view === "CINEMATIC") {
+      // Dynamic Action Movie Director cuts
+      const cineCycle = Math.floor(t / 8.5) % 4;
+      if (cineCycle === 0) {
+        desired = acPos.clone().addScaledVector(fwd, Ls * 3.5).addScaledVector(right, Ls * 1.2).add(new THREE.Vector3(0, 3.5, 0));
+        target = acPos.clone();
+      } else if (cineCycle === 1) {
+        desired = acPos.clone().addScaledVector(fwd, -Ls * 2.0).addScaledVector(right, Ls * 2.2).add(new THREE.Vector3(0, Ls * 0.8, 0));
+        target = acPos.clone();
+      } else if (cineCycle === 2) {
+        desired = acPos.clone().addScaledVector(fwd, -Ls * 3.0).add(new THREE.Vector3(0, Ls * 1.6, 0));
+        target = acPos.clone();
+      } else {
+        desired = acPos.clone().addScaledVector(fwd, Ls * 2.2).addScaledVector(right, -Ls * 0.8).add(new THREE.Vector3(0, Ls * 0.3, 0));
+        target = acPos.clone();
       }
     }
-    camera.position.copy(camPos.current);
+    desired.y = Math.max(desired.y, groundY + (view === "COCKPIT" || view === "TAIL_CAM" ? 1 : 3));
+
+    if (!init.current) { camPos.current.copy(desired); camTarget.current.copy(target); init.current = true; }
+    const k = (view === "COCKPIT" || view === "TAIL_CAM" || view === "WING_CAM") ? 1 : view === "TOWER" ? 1 : 0.08;
+    camPos.current.lerp(desired, k);
+    camTarget.current.lerp(target, (view === "COCKPIT" || view === "TAIL_CAM" || view === "WING_CAM") ? 1 : 0.25);
+
+    // =========================================================================
+    // ---------- REALISTIC CAMERA VIBRATIONS (COCKPIT, TAIL, WING) ------------
+    // =========================================================================
+    const vib = new THREE.Vector3();
+    if (view === "COCKPIT" || view === "TAIL_CAM" || view === "WING_CAM") {
+      const n1Avg = f.n1.reduce((a, b) => a + b, 0) / Math.max(1, f.n1.length);
+      // Engine RPM hum
+      const engVib = (n1Avg / 100) * 0.012;
+      const vibHz = clock.elapsedTime * 48;
+      vib.x += Math.sin(vibHz) * engVib;
+      vib.y += Math.cos(vibHz * 1.3) * engVib;
+
+      // Aerodynamic buffeting / overspeed shake
+      const overspeedShake = Math.max(0, (f.ias - 320) / 100);
+      const aeroVib = (f.ias / 450) * 0.02 + overspeedShake * 0.07;
+      vib.x += (Math.random() - 0.5) * aeroVib;
+      vib.y += (Math.random() - 0.5) * aeroVib;
+      vib.z += (Math.random() - 0.5) * aeroVib * 0.5;
+
+      // Stall / Stick Shaker heavy shudder
+      if (f.stickShaker || f.aoa > 12.5) {
+        const shk = 0.08;
+        vib.x += Math.sin(clock.elapsedTime * 65) * shk;
+        vib.y += Math.cos(clock.elapsedTime * 55) * shk;
+      }
+
+      // Ground rollout rumble / rough terrain bumpiness
+      if (f.onGround) {
+        const rumble = Math.min(0.06, (f.gs / 120) * 0.04);
+        vib.y += (Math.random() - 0.5) * rumble;
+        vib.x += (Math.random() - 0.5) * rumble * 0.5;
+      }
+    }
+
+    // Dynamic Crash / Hard Landing Shock
+    if (rec.crashTime !== undefined) {
+      const dtc = t - rec.crashTime;
+      if (dtc > 0 && dtc < 2.5 && view !== "TOWER") {
+        const a = (2.5 - dtc) * 0.45;
+        vib.add(new THREE.Vector3((Math.random() - 0.5) * a, (Math.random() - 0.5) * a, (Math.random() - 0.5) * a));
+      }
+    }
+
+    camera.position.copy(camPos.current).add(vib);
     if (view === "COCKPIT") {
       camera.quaternion.setFromEuler(g.rotation);
     } else {
       camera.up.set(0, 1, 0);
       camera.lookAt(camTarget.current);
     }
+
     const pc = camera as THREE.PerspectiveCamera;
     const dist = camera.position.distanceTo(acPos);
-    const fovT = view === "TOWER" ? THREE.MathUtils.clamp((2 * Math.atan((Ls * 2.2) / dist) * 180) / Math.PI, 2.5, 50) : view === "COCKPIT" ? 70 : 45;
+    const fovT = view === "TOWER" ? THREE.MathUtils.clamp((2 * Math.atan((Ls * 2.2) / dist) * 180) / Math.PI, 2.5, 50) :
+                 view === "COCKPIT" ? 70 :
+                 view === "CINEMATIC" ? 40 : 45;
     if (Math.abs(pc.fov - fovT) > 0.05) { pc.fov += (fovT - pc.fov) * 0.2; pc.updateProjectionMatrix(); }
     onCamInfo?.(dist);
   });
@@ -1255,7 +1515,7 @@ export default function Scene3D({ rec, timeRef, view }: { rec: FlightRecording; 
       camera={{ fov: 45, near: 1, far: 60000, position: [0, 500, 500] }}
       gl={{ antialias: true, powerPreference: "high-performance" }}
       dpr={[1, 1.5]}
-      style={{ background: "#000" }}
+      style={{ background: "#000", cursor: "grab" }}
     >
       <SceneSetup rec={rec} />
       <ambientLight intensity={isNight ? 0.35 : 0.75} />
@@ -1265,6 +1525,7 @@ export default function Scene3D({ rec, timeRef, view }: { rec: FlightRecording; 
       <FlightPath rec={rec} />
       <AircraftAndCamera rec={rec} timeRef={timeRef} model={model} view={view} />
       <SeparatedParts rec={rec} timeRef={timeRef} model={model} />
+      <ParticlePlanesExplosion rec={rec} timeRef={timeRef} />
       <CrashEffects rec={rec} timeRef={timeRef} model={model} />
     </Canvas>
   );

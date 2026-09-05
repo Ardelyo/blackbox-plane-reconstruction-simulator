@@ -381,9 +381,13 @@ export function stepSim(
   if (h_span < 1.0) {
     cl *= (1 + 0.32 * Math.pow(1 - h_span, 1.2));
   }
+  const aSound = 340.3 * Math.sqrt(Math.max(0.65, 1 - 2.25577e-5 * Math.max(0, altM)));
+  const mach = V / aSound;
+  const cdWave = mach > 0.80 ? Math.max(0, 32 * Math.pow(mach - 0.80, 4)) : 0;
+  const machTuck = mach > 0.82 ? -0.85 * (mach - 0.82) * qratio : 0;
   const geInduced = h_span < 1.0 ? Math.max(0.42, (16 * h_span * h_span) / (1 + 16 * h_span * h_span)) : 1.0;
   const noseDrag = st.noseIntact ? 0 : 0.04;
-  const cd = ac.cd0 + noseDrag + ac.k * cl * cl * geInduced + st.flaps * 0.0015 + (st.gear ? 0.02 : 0) + st.spoilers * 0.06 + (stalled ? 0.05 : 0) + (st.tailIntact ? 0 : 0.015) + Math.abs(beta) * 0.1;
+  const cd = ac.cd0 + noseDrag + cdWave + ac.k * cl * cl * geInduced + st.flaps * 0.0015 + (st.gear ? 0.02 : 0) + st.spoilers * 0.06 + (stalled ? 0.05 : 0) + (st.tailIntact ? 0 : 0.015) + Math.abs(beta) * 0.1;
 
   let wingLiftFactor = 1.0;
   if (!st.leftWingIntact) wingLiftFactor -= 0.48;
@@ -407,7 +411,7 @@ export function stepSim(
   const stabFactor = (st.leftHStabIntact ? 0.5 : 0) + (st.rightHStabIntact ? 0.5 : 0);
   const a0 = st.alphaTrim;
   const pitchStab = -3.0 * stabFactor * (alpha - a0) * (stalled ? 0.4 : 1) - 1.6 * st.q;
-  const qdot = qratio * (ac.pitchAuthority * stabFactor * st.elev * D2R + pitchStab) + (stalled ? -0.3 : 0) * qratio + (stabFactor < 0.5 ? -1.2 * qratio : 0);
+  const qdot = qratio * (ac.pitchAuthority * stabFactor * st.elev * D2R + pitchStab) + (stalled ? -0.3 : 0) * qratio + (stabFactor < 0.5 ? -1.2 * qratio : 0) + machTuck;
   const wingDrop = stalled ? 0.6 * Math.sin(t * 2.3) * qratio : 0;
 
   let wingAsymmetryRoll = 0;
@@ -419,7 +423,11 @@ export function stepSim(
   const nR = st.tailIntact ? -0.9 : -0.08;
   const rdot = qratio * (ac.yawAuthority * (st.rudderIntact ? st.rud : 0) * D2R + nBeta * beta + nR * st.r - 0.15 * st.ail * D2R) - thrustYaw / (ac.mass * ac.span * ac.span * 0.08);
 
-  st.p += pdot * dt; st.q += qdot * dt; st.r += rdot * dt;
+  const gyroYaw = (st.n1[0] / 100) * st.q * 0.08;
+  const gyroPitch = -(st.n1[0] / 100) * st.r * 0.08;
+  st.p += pdot * dt;
+  st.q += (qdot + gyroPitch) * dt;
+  st.r += (rdot + gyroYaw) * dt;
 
   // =========================================================================
   // ---------- PROGRESSIVE PIECE-BY-PIECE STRUCTURAL FRACTURES -------------
