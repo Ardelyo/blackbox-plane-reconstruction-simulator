@@ -181,6 +181,102 @@ export function stepSim(
 ): { frame: FDRFrame; stopped: boolean } {
   const altM = -st.d;
   const rho = airDensity(altM);
+  const isWater = isOverWater(st.e, st.n, terrain);
+  const gearH = ac.span * 0.08;
+  const bellyH = ac.span * 0.035;
+  const hasWorkingGear = st.gear && (st.gearIntact.left || st.gearIntact.right);
+  const contactAlt = groundM + (isWater ? (hasWorkingGear ? gearH * 0.4 : bellyH * 0.3) : (hasWorkingGear ? gearH : bellyH));
+
+  let stopped = false;
+
+  // =========================================================================
+  // ---------- POST-CRASH DYNAMIC GROUND KINETIC FRICTION & SLIDE -----------
+  // =========================================================================
+  if (st.crashed) {
+    st.onGround = true;
+    st.d = -contactAlt;
+    st.vd = 0;
+
+    const speed = Math.hypot(st.vn, st.ve);
+    const crashFriction = isWater ? 13.0 : 8.5; // ground/terrain friction deceleration
+    const ns = Math.max(0, speed - crashFriction * dt);
+
+    if (speed > 0) {
+      st.vn = (st.vn * ns) / speed;
+      st.ve = (st.ve * ns) / speed;
+    }
+    st.n += st.vn * dt;
+    st.e += st.ve * dt;
+
+    // Angular dynamics during crash slide (ground tumbling / rotation)
+    st.psi += st.r * dt;
+    st.r *= 0.94;
+    st.phi *= 0.90;
+    st.theta *= 0.90;
+
+    // Progressive piece-by-piece structural breakage as wreckage skids across ground
+    if (speed > 25) {
+      st.noseIntact = false;
+      st.engineDetached = st.engineDetached.map(() => true);
+      st.leftWingIntact = false;
+      st.rightWingIntact = false;
+      st.tailIntact = false;
+      st.gearIntact = { nose: false, left: false, right: false };
+      st.scrapedBelly = true;
+    }
+
+    st.hasSparks = speed > 2.0 && !isWater;
+    st.hasWaterSpray = speed > 2.0 && isWater;
+
+    if (ns < 0.5) {
+      st.vn = 0; st.ve = 0;
+      st.hasSparks = false;
+      st.hasWaterSpray = false;
+      stopped = true;
+    }
+
+    const f: FDRFrame = {
+      t: +t.toFixed(2),
+      x: st.e, y: st.n, alt: -st.d * M2FT,
+      ias: Math.hypot(st.vn, st.ve) * MS2KT, gs: Math.hypot(st.vn, st.ve) * MS2KT, vs: 0,
+      pitch: st.theta * R2D, roll: st.phi * R2D, hdg: wrap360(st.psi * R2D),
+      aoa: 0, beta: 0,
+      column: 0, wheel: 0, pedal: 0,
+      elev: 0, ail: 0, rudder: 0, flaps: 0, gear: false, spoilers: 1,
+      n1: st.n1.map(() => 0), ff: st.n1.map(() => 0), tla: st.n1.map(() => 0),
+      nz: 1, ny: 0, nx: -crashFriction / G,
+      ap: false, at: false, apMode: "CRASH IMPACT",
+      stickShaker: false, gpws: "",
+      masterWarning: true,
+      tailIntact: st.tailIntact,
+      rudderIntact: st.rudderIntact,
+      leftWingIntact: st.leftWingIntact,
+      rightWingIntact: st.rightWingIntact,
+      leftHStabIntact: st.leftHStabIntact,
+      rightHStabIntact: st.rightHStabIntact,
+      noseIntact: st.noseIntact,
+      cockpitIntact: st.cockpitIntact,
+      fuselageIntact: st.fuselageIntact,
+      gearIntact: st.gearIntact,
+      engineFail: Array(ac.engines).fill(true),
+      engineDetached: st.engineDetached,
+      scrapedBelly: st.scrapedBelly,
+      scrapedEngines: Array(ac.engines).fill(true),
+      floatingOnWater: isWater,
+      hasWaterSpray: st.hasWaterSpray,
+      fire: st.fire,
+      hasFireball: st.hasFireball,
+      hasSparks: st.hasSparks,
+      onGround: true,
+      crashed: true,
+      landingQuality: st.landingQuality,
+    };
+    return { frame: f, stopped };
+  }
+
+  // =========================================================================
+  // ---------- NORMAL / CONTROLLED IN-FLIGHT AERODYNAMICS -------------------
+  // =========================================================================
   const { u, v, w } = bodyFromNed(st.vn, st.ve, st.vd, st.phi, st.theta, st.psi);
   const V = Math.max(1, Math.hypot(u, v, w));
   const alpha = Math.atan2(w, Math.max(1, u));
@@ -228,14 +324,11 @@ export function stepSim(
     st.thrInt = 0;
   }
 
-  // yaw damper / turn coordination
   if (st.tailIntact && st.rudderIntact) rudCmd += clamp(0.35 * beta * R2D - 0.25 * st.r * R2D, -4, 4);
 
-  // rudder limiter
   const rudLimit = clamp(30 * Math.pow(135 / Math.max(iasKt, 60), 2), 4, 30);
   rudCmd = clamp(rudCmd, -rudLimit, rudLimit);
 
-  // Actuator rate limits
   const move = (cur: number, tgt: number, rate: number) => cur + clamp(tgt - cur, -rate * dt, rate * dt);
   st.elev = (st.leftHStabIntact || st.rightHStabIntact) ? move(st.elev, elevCmd, 40) : 0;
   st.ail = (st.leftWingIntact && st.rightWingIntact) ? move(st.ail, ailCmd, 60) : 0;
@@ -259,7 +352,6 @@ export function stepSim(
     }
   }
 
-  // asymmetric thrust yaw
   let thrustYaw = 0;
   if (ac.engines >= 2) {
     const arm = ac.span * 0.22;
@@ -284,7 +376,6 @@ export function stepSim(
   }
   if (alphaDeg < -10) cl = Math.max(cl, -0.8);
 
-  // Ground Effect calculation (cushions landing flare)
   const hAGL = Math.max(0.1, altM - groundM);
   const h_span = clamp(hAGL / ac.span, 0.02, 1.0);
   if (h_span < 1.0) {
@@ -294,7 +385,6 @@ export function stepSim(
   const noseDrag = st.noseIntact ? 0 : 0.04;
   const cd = ac.cd0 + noseDrag + ac.k * cl * cl * geInduced + st.flaps * 0.0015 + (st.gear ? 0.02 : 0) + st.spoilers * 0.06 + (stalled ? 0.05 : 0) + (st.tailIntact ? 0 : 0.015) + Math.abs(beta) * 0.1;
 
-  // Wing detachment lift penalty
   let wingLiftFactor = 1.0;
   if (!st.leftWingIntact) wingLiftFactor -= 0.48;
   if (!st.rightWingIntact) wingLiftFactor -= 0.48;
@@ -304,7 +394,6 @@ export function stepSim(
   const cyb = st.tailIntact ? -1.3 : -0.3;
   const Y = qbar * ac.wingArea * (cyb * beta + (st.rudderIntact ? 0.25 * st.rud * D2R : 0));
 
-  // forces in body frame
   const ca = Math.cos(alpha), sa = Math.sin(alpha);
   const fx = thrust - Dg * ca + L * sa;
   const fy = Y;
@@ -315,14 +404,12 @@ export function stepSim(
   const ny = ay / G;
   const nx = ax / G;
 
-  // Pitch stability & authority (affected by horizontal stabilizer integrity)
   const stabFactor = (st.leftHStabIntact ? 0.5 : 0) + (st.rightHStabIntact ? 0.5 : 0);
   const a0 = st.alphaTrim;
   const pitchStab = -3.0 * stabFactor * (alpha - a0) * (stalled ? 0.4 : 1) - 1.6 * st.q;
   const qdot = qratio * (ac.pitchAuthority * stabFactor * st.elev * D2R + pitchStab) + (stalled ? -0.3 : 0) * qratio + (stabFactor < 0.5 ? -1.2 * qratio : 0);
   const wingDrop = stalled ? 0.6 * Math.sin(t * 2.3) * qratio : 0;
 
-  // Roll moments & wing asymmetry
   let wingAsymmetryRoll = 0;
   if (!st.leftWingIntact && st.rightWingIntact) wingAsymmetryRoll = -4.5 * qratio;
   if (!st.rightWingIntact && st.leftWingIntact) wingAsymmetryRoll = 4.5 * qratio;
@@ -337,8 +424,6 @@ export function stepSim(
   // =========================================================================
   // ---------- PROGRESSIVE PIECE-BY-PIECE STRUCTURAL FRACTURES -------------
   // =========================================================================
-
-  // 1. OVERSPEED PROGRESSIVE FRACTURE TIMELINE
   const vmo = ac.vmo;
   if (iasKt > vmo * 1.15 && st.flaps > 0) {
     st.flaps = 0;
@@ -382,7 +467,7 @@ export function stepSim(
     st.ap = false; st.at = false;
   }
 
-  // 2. G-LOAD & BENDING MOMENT FRACTURE
+  // G-load fractures
   if ((nz > 4.2 || nz < -2.0) && iasKt > 200 && (st.leftWingIntact || st.rightWingIntact)) {
     if ((st.p < 0 || wheel < 0) && st.leftWingIntact) {
       st.leftWingIntact = false;
@@ -394,7 +479,6 @@ export function stepSim(
     st.ap = false; st.at = false;
   }
 
-  // 3. LATERAL SIDESLIP & RUDDER LOAD FIN SEPARATION
   if (st.tailIntact) {
     const finLoad = (Math.abs(2.4 * beta + 1.3 * st.rud * D2R) + 0.6 * Math.abs(beta)) * Math.pow(V / 128, 2);
     if (finLoad > ac.vsLimit && iasKt > 140) {
@@ -405,14 +489,12 @@ export function stepSim(
     }
   }
 
-  // 4. ENGINE PYLON SEPARATION UNDER SEVERE SIDESLIP OR VIBRATION
   if (st.enginesAttached && Math.abs(beta * R2D) > 22 && iasKt > 140) {
     st.enginesAttached = false;
     st.engineDetached = st.engineDetached.map(() => true);
     addEvent(t, "ENGINE SEPARATION - PYLON SHEAR PIN FAILURE", "warning");
   }
 
-  // Attitude integration
   const cp = Math.cos(st.phi), sp = Math.sin(st.phi), tt = Math.tan(st.theta), ct = Math.cos(st.theta);
   st.phi += (st.p + (st.q * sp + st.r * cp) * tt) * dt;
   st.theta += (st.q * cp - st.r * sp) * dt;
@@ -421,17 +503,14 @@ export function stepSim(
   if (st.phi > Math.PI) st.phi -= 2 * Math.PI;
   if (st.phi < -Math.PI) st.phi += 2 * Math.PI;
 
-  // Velocity integration (NED)
   const acc = nedFromBody(ax, ay, az, st.phi, st.theta, st.psi);
   st.vn += acc.n * dt; st.ve += acc.e * dt; st.vd += (acc.d + G) * dt;
   st.n += st.vn * dt; st.e += st.ve * dt; st.d += st.vd * dt;
 
-  // Stall warning / stick shaker
   const stallWarn = alphaDeg > alphaStall - 2.5 && iasKt > 40;
   const stickShaker = stallWarn;
   if (stallWarn && st.ap) { st.ap = false; st.at = false; addEvent(t, "AUTOPILOT DISCONNECT", "caution"); }
 
-  // GPWS alerts
   const ra = (-st.d - groundM) * M2FT;
   const vsFpm = -st.vd * M2FT * 60;
   const tti = vsFpm < 0 ? ra / (-vsFpm / 60) : 999;
@@ -443,14 +522,8 @@ export function stepSim(
   // =========================================================================
   // ---------- GROUND/WATER CONTACT, DITCHING & CRASH LANDING PHYSICS -------
   // =========================================================================
-  const isWater = isOverWater(st.e, st.n, terrain);
-  const gearH = ac.span * 0.08;
-  const bellyH = ac.span * 0.035;
-  const hasWorkingGear = st.gear && (st.gearIntact.left || st.gearIntact.right);
-  const contactAlt = groundM + (isWater ? (hasWorkingGear ? gearH * 0.4 : bellyH * 0.3) : (hasWorkingGear ? gearH : bellyH));
-  const sinkRateFpm = st.vd * M2FT * 60; // positive downward sink rate
+  const sinkRateFpm = st.vd * M2FT * 60;
   const gs = Math.hypot(st.vn, st.ve) * MS2KT;
-  let stopped = false;
 
   if (st.onGround && -st.d > contactAlt + 0.6 && -st.vd > 1.8) {
     st.onGround = false;
@@ -461,11 +534,8 @@ export function stepSim(
   if (-st.d <= contactAlt || st.onGround) {
     if (!st.onGround && !st.crashed) {
       if (isWater) {
-        // ==========================================
-        // ---------- WATER DITCHING PHYSICS --------
-        // ==========================================
+        // Water Ditching Physics
         if (st.gear) {
-          // Gear down in water: catastrophic nose-over trip!
           st.gearIntact = { nose: false, left: false, right: false };
           st.hasWaterSpray = true;
           if (sinkRateFpm <= 800 && gs < 180) {
@@ -496,18 +566,14 @@ export function stepSim(
           }
         }
       } else {
-        // ==========================================
-        // ---------- RUNWAY & GROUND LANDINGS ------
-        // ==========================================
+        // Runway / Ground Landings
         if (terrain === "mountain" && gs > 180) {
-          // Mountain ridge high-energy collision
           st.crashed = true; st.fire = true; st.hasFireball = true;
           st.landingQuality = "MOUNTAIN_COLLISION";
           st.leftWingIntact = false;
           st.d = -groundM;
           addEvent(t, `MOUNTAIN RIDGE IMPACT - ${Math.round(gs)} KTS, PEAK ELEVATION ${Math.round(groundM * M2FT)} FT`, "warning");
         } else if (st.gear) {
-          // Landing Gear Down Case
           if (sinkRateFpm <= 450 && Math.abs(rollDeg) < 8 && pitchDeg >= -1 && pitchDeg <= 12 && gs < 200 && st.tailIntact && st.leftWingIntact && st.rightWingIntact) {
             st.onGround = true; st.groundSpeedAtTouch = gs;
             st.landingQuality = "SMOOTH";
@@ -566,7 +632,6 @@ export function stepSim(
         } else {
           // Gear Up Landing Case
           if (sinkRateFpm <= 850 && Math.abs(rollDeg) < 12 && pitchDeg >= -1 && pitchDeg <= 12 && gs < 195) {
-            // CONTROLLED BELLY LANDING (NO FIREBALL!)
             st.onGround = true; st.groundSpeedAtTouch = gs;
             st.landingQuality = "BELLY_SLIDE";
             st.scrapedBelly = true;
@@ -574,7 +639,6 @@ export function stepSim(
             st.hasFireball = false; st.hasSparks = true;
             addEvent(t, `CONTROLLED BELLY TOUCHDOWN ${Math.round(sinkRateFpm)} FPM - SAFE SLIDE`, "info");
           } else if (sinkRateFpm <= 1650 && Math.abs(rollDeg) < 25 && pitchDeg > -10 && gs < 210) {
-            // CRASH BELLY LANDING (SURVIVABLE)
             st.onGround = true; st.groundSpeedAtTouch = gs;
             st.landingQuality = "CRASH_LANDING";
             st.scrapedBelly = true;
@@ -586,7 +650,6 @@ export function stepSim(
             }
             addEvent(t, `CRASH BELLY LANDING ${Math.round(sinkRateFpm)} FPM - METAL SCRAPING SLIDE`, "warning");
           } else {
-            // High-energy impact
             st.crashed = true; st.fire = true; st.hasFireball = true;
             st.landingQuality = "CATASTROPHIC_IMPACT";
             st.d = -groundM;
@@ -601,7 +664,6 @@ export function stepSim(
       st.d = -contactAlt;
       st.vd = 0;
 
-      // Attitude settling based on intact gear
       const rollRest = (!st.gearIntact.left && st.gearIntact.right) ? -8 * D2R :
                        (st.gearIntact.left && !st.gearIntact.right) ? 8 * D2R : 0;
       st.phi = (st.phi - rollRest) * 0.85 + rollRest;
@@ -615,7 +677,6 @@ export function stepSim(
       let decel = 2.4;
 
       if (isWater) {
-        // High hydrodynamic water drag
         decel = 8.5 + speed * 0.06;
         st.hasWaterSpray = speed > 2.5;
         st.hasSparks = false;
@@ -774,7 +835,20 @@ export function runSimulation(json: FlightJSON): FlightRecording {
     if (st.crashed) {
       if (crashTime === undefined) crashTime = t;
       postCrashSteps++;
-      if (postCrashSteps > 6 / dt) break;
+      // Continuous dynamic crash momentum slide across terrain!
+      const { frame, stopped } = stepSim(st, cmd, ac, groundM, terrain, dt, t, addEvent);
+      if (step % sub === 0) {
+        frames.push(frame);
+      }
+      if (stopped && postCrashSteps > 4 / dt) {
+        // Record 5 seconds of resting wreckage with smoke dissipating
+        for (let i = 1; i <= 50; i++) {
+          frames.push({ ...frame, t: +(t + i / hz).toFixed(2), vs: 0, gs: 0, ias: 0, hasSparks: false, hasWaterSpray: false });
+        }
+        break;
+      }
+      if (postCrashSteps > 18 / dt) break;
+      continue;
     } else {
       const { frame, stopped } = stepSim(st, cmd, ac, groundM, terrain, dt, t, addEvent);
       if (lastEvent) { frame.event = lastEvent; lastEvent = undefined; }
@@ -790,12 +864,6 @@ export function runSimulation(json: FlightJSON): FlightRecording {
         break;
       }
       continue;
-    }
-
-    // post-crash frozen frames
-    if (step % sub === 0 && frames.length) {
-      const last = frames[frames.length - 1];
-      frames.push({ ...last, t: +t.toFixed(2), ias: 0, gs: 0, vs: 0, n1: last.n1.map(() => 0), ff: last.n1.map(() => 0), nz: 0, ny: 0, nx: 0, crashed: true, fire: true, event: undefined, gpws: "" });
     }
   }
 

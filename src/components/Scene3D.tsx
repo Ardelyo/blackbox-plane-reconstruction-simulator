@@ -571,63 +571,70 @@ function CrashEffects({ rec, timeRef, model }: { rec: FlightRecording; timeRef: 
 
   useFrame(() => {
     if (!groupRef.current || !crashFrame || crashT === undefined) return;
-    const dtc = timeRef.current - crashT;
+    const t = timeRef.current;
+    const dtc = t - crashT;
     const g = groupRef.current;
     if (dtc < 0) { g.visible = false; return; }
     g.visible = true;
-    const px = crashFrame.x, pz = -crashFrame.y;
-    const hdg = crashFrame.hdg * D2R;
-    const vx = Math.sin(hdg) * crashFrame.gs * 0.5144, vz = -Math.cos(hdg) * crashFrame.gs * 0.5144;
+
+    // Follow moving aircraft position dynamically!
+    const curFrame = sampleAt(rec, t);
+    const px = curFrame.x, pz = -curFrame.y;
     g.position.set(px, groundY, pz);
 
-    // EXPLOSION FIREBALL - Only spawned if hasFireball is TRUE (catastrophic high-energy impact)
+    // Dynamic fire burning on moving fragments and extinguishing over time
     const f = fireRef.current!, f2 = fire2Ref.current!;
     const shouldFireball = crashFrame.hasFireball ?? (crashFrame.vs < -1800);
-    const life = 4.5;
-    if (shouldFireball && dtc < life) {
-      const k = dtc / life;
-      const s = 6 + 90 * Math.pow(k, 0.45);
-      f.visible = true; f.scale.setScalar(s); f.position.set(vx * k * 1.2, s * 0.55, vz * k * 1.2);
-      (f.material as THREE.MeshBasicMaterial).opacity = 0.95 * (1 - k * k);
-      (f.material as THREE.MeshBasicMaterial).color.setHSL(0.07 - 0.06 * k, 1, 0.55 - 0.3 * k);
-      f2.visible = true; f2.scale.setScalar(s * 0.6); f2.position.set(vx * k * 0.6 + 10, s * 0.4, vz * k * 0.6 - 8);
-      (f2.material as THREE.MeshBasicMaterial).opacity = 0.9 * (1 - k);
+    const fireLife = 12.0;
+    if (shouldFireball && dtc < fireLife) {
+      const k = dtc / fireLife;
+      const decay = Math.max(0, 1 - k);
+      const s = (8 + 24 * Math.pow(Math.min(1, dtc / 1.5), 0.5)) * decay;
+      f.visible = true;
+      f.scale.setScalar(s);
+      f.position.set(0, s * 0.4, 0);
+      (f.material as THREE.MeshBasicMaterial).opacity = 0.9 * decay;
+      (f.material as THREE.MeshBasicMaterial).color.setHSL(0.07 - 0.05 * k, 1, 0.55 - 0.25 * k);
+      f2.visible = true;
+      f2.scale.setScalar(s * 0.65);
+      f2.position.set((Math.random() - 0.5) * 2, s * 0.35, (Math.random() - 0.5) * 2);
+      (f2.material as THREE.MeshBasicMaterial).opacity = 0.85 * decay;
     } else {
-      f.visible = false; f2.visible = false;
+      f.visible = false;
+      f2.visible = false;
     }
 
-    // Ground Smoke & Dust
+    // Ground Smoke & Dust - rises, drifts with wind, and completely disappears!
     const sm = smokeRef.current!;
+    const smokeDisperseTime = 22.0;
+    const smokeFade = Math.max(0, 1 - dtc / smokeDisperseTime);
     for (let i = 0; i < SM; i++) {
       const p = rnd.smoke[i];
-      const cycle = 9;
+      const cycle = 8;
       const age = ((dtc + p.ph) % cycle);
       const startedYet = dtc + p.ph >= 0;
       const k = age / cycle;
-      const y = 4 + p.vy * age;
-      const sc = startedYet ? p.sz * (0.4 + 2 * k) : 0.001;
-      dummy.position.set(p.dx + p.drift * age + vx * 0.4, y, p.dz + p.drift * age * 0.5 + vz * 0.4);
+      const y = 2 + p.vy * age;
+      const sc = startedYet ? p.sz * (0.4 + 2.5 * k) * smokeFade : 0.001;
+      dummy.position.set(p.dx + p.drift * age, y, p.dz + p.drift * age * 0.6);
       dummy.scale.setScalar(sc);
       dummy.updateMatrix();
       sm.setMatrixAt(i, dummy.matrix);
     }
     sm.instanceMatrix.needsUpdate = true;
-    (sm.material as THREE.MeshLambertMaterial).opacity = Math.min(0.75, 0.2 + dtc * 0.3);
+    (sm.material as THREE.MeshLambertMaterial).opacity = Math.min(0.75, 0.2 + dtc * 0.2) * smokeFade;
 
     // Ballistic Debris Field
     const db = debrisRef.current!;
     for (let i = 0; i < DB; i++) {
       const p = rnd.debris[i];
       const tt = Math.min(dtc, 12);
-      let x = (vx * 0.55 + p.vx) * tt, z = (vz * 0.55 + p.vz) * tt;
+      let x = p.vx * tt * 0.4, z = p.vz * tt * 0.4;
       let y = p.vy * tt - 0.5 * 9.81 * tt * tt;
       if (y < 0) {
-        const tLand = (p.vy + Math.sqrt(p.vy * p.vy)) / 9.81;
-        x = (vx * 0.55 + p.vx) * tLand + (vx * 0.2 + p.vx * 0.3) * Math.min(3, tt - tLand);
-        z = (vz * 0.55 + p.vz) * tLand + (vz * 0.2 + p.vz * 0.3) * Math.min(3, tt - tLand);
         y = p.sz * 0.4;
       }
-      dummy.position.set(x, y + 0.5, z);
+      dummy.position.set(x, y + 0.3, z);
       dummy.rotation.set(p.rx + p.spin * tt, p.ry + p.spin * tt * 0.7, 0);
       dummy.scale.setScalar(p.sz);
       dummy.updateMatrix();
@@ -639,14 +646,12 @@ function CrashEffects({ rec, timeRef, model }: { rec: FlightRecording; timeRef: 
     const sc = scorchRef.current!;
     const scs = Math.min(1, dtc / 1.5);
     sc.scale.set(1 + scs * 2.5, 1 + scs * 1.4, 1);
-    sc.rotation.z = -hdg;
-    sc.position.set(vx * 0.8, 0.4, vz * 0.8);
+    sc.position.set(0, 0.4, 0);
 
     // Wreckage Structure
     const w = wreckRef.current!;
     w.visible = dtc > 0.4 && shouldFireball;
-    w.rotation.y = -hdg + 0.3;
-    w.position.set(vx * 1.1, 0, vz * 1.1);
+    w.position.set(0, 0, 0);
   });
 
   if (!crashFrame) return null;
@@ -981,9 +986,10 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
       g.rotation.x += Math.cos(clock.elapsedTime * 1.4) * 0.015;
     }
 
-    g.visible = !(f.crashed && t - (rec.crashTime ?? 0) > 0.15 && (f.hasFireball ?? true));
+    // Aircraft and broken fuselage ALWAYS remain visible (never disappear!)
+    g.visible = true;
 
-    // Piece-by-piece structural visibility
+    // Piece-by-piece structural visibility based on physics damage
     parts.noseGroup.visible = f.noseIntact !== false;
     parts.fin.visible = f.tailIntact !== false;
     parts.rudder.visible = f.tailIntact !== false && (f.rudderIntact !== false);
@@ -997,11 +1003,6 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     parts.hStabR.visible = f.rightHStabIntact !== false;
     parts.elevL.visible = f.leftHStabIntact !== false;
     parts.elevR.visible = f.rightHStabIntact !== false;
-
-    // Visual Aftermath: Scraped belly discoloration
-    if (f.scrapedBelly) {
-      (parts.fus.material as THREE.MeshLambertMaterial).color.set("#2c2c30");
-    }
 
     // Individual landing gears with realistic collapse posture
     parts.gearNose.visible = f.gear && (f.gearIntact?.nose !== false);
