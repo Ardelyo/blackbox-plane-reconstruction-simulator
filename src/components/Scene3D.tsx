@@ -1,7 +1,7 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Line } from "@react-three/drei";
 import * as THREE from "three";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { AircraftModel, FDRFrame, FlightRecording, TerrainType } from "../types";
 import { AIRCRAFT, D2R, FT2M } from "../aircraft";
 import { sampleAt } from "../physics";
@@ -30,24 +30,25 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v
 // ---------- PROCEDURAL REAL 3D VOLUMETRIC CRATER & TRENCH GEOMETRY -------
 // (REAL 3D MESHES: Sunken Basins, Raised Rim Lips, 3D Gouged Canyon Walls)
 // =========================================================================
-function createVolumetricCraterGeo(radius: number, depth: number, rimHeight: number, segments = 36) {
+function createVolumetricCraterGeo(
+  radiusX: number,
+  radiusZ: number,
+  depth: number,
+  rimHeight: number,
+  pitchBias: number = 0,
+  rollBias: number = 0,
+  segments = 36
+) {
   const geo = new THREE.BufferGeometry();
   const positions: number[] = [];
   const indices: number[] = [];
 
-  // Concentric radial profiles:
-  // 0: Deep central sunken pit floor (below ground!)
-  // 1: Inner basin floor
-  // 2: Sloping rocky basin wall
-  // 3: Ground-level terrain transition line
-  // 4: Raised jagged 3D ejecta rim crest (standing UP above ground!)
-  // 5: Outer ejecta apron slope returning to terrain level
   const rings = [
     { rFrac: 0.0, yFrac: -1.0 },
     { rFrac: 0.32, yFrac: -0.85 },
     { rFrac: 0.62, yFrac: -0.38 },
     { rFrac: 0.82, yFrac: 0.0 },
-    { rFrac: 1.0, yFrac: 1.0 }, // scaled by rimHeight
+    { rFrac: 1.0, yFrac: 1.0 },
     { rFrac: 1.35, yFrac: 0.06 },
   ];
 
@@ -55,17 +56,26 @@ function createVolumetricCraterGeo(radius: number, depth: number, rimHeight: num
 
   for (let rIdx = 0; rIdx < numRings; rIdx++) {
     const p = rings[rIdx];
-    const baseR = p.rFrac * radius;
+    const baseRx = p.rFrac * radiusX;
+    const baseRz = p.rFrac * radiusZ;
     const baseY = p.yFrac < 0 ? p.yFrac * depth : p.yFrac * rimHeight;
 
     for (let s = 0; s < segments; s++) {
       const theta = (s / segments) * Math.PI * 2;
-      const rNoise = 1 + 0.14 * Math.sin(theta * 3.5 + rIdx * 1.2) + 0.08 * Math.cos(theta * 6.0);
-      const yNoise = 1 + 0.18 * Math.sin(theta * 4.0 + rIdx * 2.0);
-      const curR = baseR * (rIdx === 0 ? 0 : rNoise);
-      const curY = baseY * (p.yFrac === 0 ? 1 : yNoise);
+      const sinT = Math.sin(theta);
+      const cosT = Math.cos(theta);
 
-      positions.push(Math.cos(theta) * curR, curY, Math.sin(theta) * curR);
+      const frontScoop = p.yFrac > 0 ? Math.max(0.4, 1.0 + pitchBias * (-cosT)) : 1.0;
+      const bankScoop = p.yFrac > 0 ? Math.max(0.4, 1.0 + rollBias * sinT) : 1.0;
+
+      const rNoise = 1 + 0.12 * Math.sin(theta * 3.5 + rIdx * 1.2) + 0.06 * Math.cos(theta * 6.0);
+      const yNoise = 1 + 0.15 * Math.sin(theta * 4.0 + rIdx * 2.0);
+
+      const curX = cosT * baseRx * (rIdx === 0 ? 0 : rNoise);
+      const curZ = sinT * baseRz * (rIdx === 0 ? 0 : rNoise);
+      const curY = baseY * (p.yFrac === 0 ? 1 : yNoise * frontScoop * bankScoop);
+
+      positions.push(curX, curY, curZ);
     }
   }
 
@@ -97,14 +107,6 @@ function createVolumetricTrenchGeo(pathPts: { x: number; y: number; z: number }[
   const positions: number[] = [];
   const indices: number[] = [];
 
-  // Cross-section profile across furrow (lateral normal fraction, relative y):
-  // 0: Left outer ground edge
-  // 1: Left raised ejecta berm ridge (+bermHeight above ground!)
-  // 2: Left inner sloping trench wall
-  // 3: Center sunken gouge trough (-depth below ground!)
-  // 4: Right inner sloping trench wall
-  // 5: Right raised ejecta berm ridge (+bermHeight above ground!)
-  // 6: Right outer ground edge
   const prof = [
     { n: -1.0, y: 0.04 },
     { n: -0.72, y: bermHeight },
@@ -808,7 +810,6 @@ function ParticlePlanesExplosion({ rec, timeRef }: { rec: FlightRecording; timeR
         continue;
       }
 
-      // Physics of particle planes: NON-VERTICAL Wind Drift + Decelerating Buoyancy Curve
       p.vel.x += (WIND_DIR.x * 0.4 - p.vel.x * 0.15) * dt;
       p.vel.z += (WIND_DIR.z * 0.4 - p.vel.z * 0.15) * dt;
       p.vel.y += (2.2 - p.vel.y * 0.18) * dt;
@@ -1106,7 +1107,7 @@ function WaterLandingEffects({ rec, timeRef }: { rec: FlightRecording; timeRef: 
   );
 }
 
-// ---------------- Real 3D Volumetric Dirt Damage: 3D Sunken Craters, 3D Gouged Canyon Trenches & Slabs ----------------
+// ---------------- Real 3D Volumetric Dirt Damage: Physically Timed & Attitude Oriented ----------------
 const DIRT_CHUNKS = 110;
 const DIRT_SLABS = 60;
 interface DirtChunkItem {
@@ -1136,13 +1137,19 @@ interface ElementImpactSite {
 }
 
 function DirtCrashDamageEffects({ rec, timeRef, model }: { rec: FlightRecording; timeRef: React.MutableRefObject<number>; model: AircraftModel }) {
+  const damageGroupRef = useRef<THREE.Group>(null);
+  const mainCraterRef = useRef<THREE.Mesh>(null);
+  const trenchMeshRef = useRef<THREE.Mesh>(null);
+  const secCraterRefs = useRef<(THREE.Mesh | null)[]>([]);
   const chunksMesh = useRef<THREE.InstancedMesh>(null);
   const slabsMesh = useRef<THREE.InstancedMesh>(null);
-  const trenchMesh = useRef<THREE.Mesh>(null);
+
   const chunks = useRef<DirtChunkItem[]>([]);
   const dummy = useMemo(() => new THREE.Object3D(), []);
   const hasErupted = useRef(false);
   const lastChunkEmit = useRef(-1);
+  const lastTrenchTime = useRef(-1);
+
   const groundY = rec.terrainElevation * FT2M;
   const isLand = rec.terrain !== "ocean";
 
@@ -1177,62 +1184,58 @@ function DirtCrashDamageEffects({ rec, timeRef, model }: { rec: FlightRecording;
       }
     };
 
-    // 1. Left Wing
     const wL = rec.events.find((e) => e.text.includes("LEFT WING") || e.text.includes("BREAKUP"));
-    if (wL) calcImpact("LEFT WING", sampleAt(rec, wL.t), wL.t, -18, 0, 32, 2.5, 1.8);
+    if (wL) calcImpact("LEFT WING", sampleAt(rec, wL.t), wL.t, -18, 0, 30, 2.8, 1.8);
 
-    // 2. Right Wing
     const wR = rec.events.find((e) => e.text.includes("RIGHT WING") || e.text.includes("BREAKUP"));
-    if (wR) calcImpact("RIGHT WING", sampleAt(rec, wR.t), wR.t, 18, 0, 32, 2.5, 1.8);
+    if (wR) calcImpact("RIGHT WING", sampleAt(rec, wR.t), wR.t, 18, 0, 30, 2.8, 1.8);
 
-    // 3. Tail / Fin
     const fFin = rec.events.find((e) => e.text.includes("VERTICAL STABILIZER") || e.text.includes("BREAKUP"));
-    if (fFin) calcImpact("TAIL FIN", sampleAt(rec, fFin.t), fFin.t, 0, 15, 26, 2.0, 1.5);
+    if (fFin) calcImpact("TAIL FIN", sampleAt(rec, fFin.t), fFin.t, 0, 15, 24, 2.2, 1.5);
 
-    // 4. Engines
     for (let i = 0; i < model.engines; i++) {
       const engEv = rec.events.find((e) => e.text.includes(`ENGINE ${i + 1} SEPARATION`) || e.text.includes("ENGINES SHEARED") || e.text.includes("BREAKUP"));
-      if (engEv) calcImpact(`ENGINE ${i + 1}`, sampleAt(rec, engEv.t), engEv.t, (i % 2 ? 1 : -1) * (14 + i * 6), (i - 1) * 8, 22, 3.2, 2.2);
+      if (engEv) calcImpact(`ENGINE ${i + 1}`, sampleAt(rec, engEv.t), engEv.t, (i % 2 ? 1 : -1) * (14 + i * 6), (i - 1) * 8, 20, 3.2, 2.2);
     }
 
     return list;
   }, [rec, groundY, model.engines]);
 
-  // Main 3D Volumetric Crater Geometry
+  // =========================================================================
+  // ---------- FLIGHT DYNAMICS INFLUENCE ON CRATER SHAPE & DEPTH ------------
+  // =========================================================================
   const L = FUSELAGE_LEN[model.key] ?? 45;
-  const kRatio = crashFrame ? clamp(crashFrame.gs / 130, 1.0, 2.4) : 1.2;
-  const mainCraterRadius = Math.max(38, L * 0.95 * kRatio);
-  const mainCraterDepth = 4.8 * kRatio;
-  const mainCraterRimH = 2.8 * kRatio;
+  const pitchDeg = crashFrame?.pitch ?? 0;
+  const rollDeg = crashFrame?.roll ?? 0;
+  const hdgRad = (crashFrame?.hdg ?? 0) * D2R;
+  const vs = crashFrame?.vs ?? -1200;
+  const gs = crashFrame?.gs ?? 140;
+
+  const sinkRateMs = Math.abs(vs * 0.00508);
+  const fwdSpeedMs = gs * 0.5144;
+
+  const mainCraterDepth = clamp(sinkRateMs * 0.35 + 2.2, 2.5, 9.5);
+  const elongationZ = clamp(1.0 + fwdSpeedMs / 55, 1.0, 2.6);
+  const bankAsym = Math.abs(rollDeg) > 6 ? 1.0 + Math.abs(rollDeg) / 45 : 1.0;
+
+  const mainCraterRadiusX = Math.max(28, (model.span * 0.36) * bankAsym);
+  const mainCraterRadiusZ = Math.max(34, L * 0.52 * elongationZ);
+  const mainCraterRimH = clamp(mainCraterDepth * 0.55, 1.8, 4.2);
+
+  // Pitch bias: front lip pushed higher on nose dive scoop (pitch < 0)
+  const pitchBias = clamp(-pitchDeg / 25, -0.4, 0.8);
+  // Roll bias: banked side pushed higher
+  const rollBias = clamp(rollDeg / 25, -0.6, 0.6);
 
   const mainCraterGeo = useMemo(() => {
-    return createVolumetricCraterGeo(mainCraterRadius, mainCraterDepth, mainCraterRimH, 36);
-  }, [mainCraterRadius, mainCraterDepth, mainCraterRimH]);
+    return createVolumetricCraterGeo(mainCraterRadiusX, mainCraterRadiusZ, mainCraterDepth, mainCraterRimH, pitchBias, rollBias, 36);
+  }, [mainCraterRadiusX, mainCraterRadiusZ, mainCraterDepth, mainCraterRimH, pitchBias, rollBias]);
 
-  // Real 3D Secondary Craters Geometries
   const secCraterGeos = useMemo(() => {
-    return elemImpacts.map((site) => createVolumetricCraterGeo(site.radius, site.depth, site.rimHeight, 24));
+    return elemImpacts.map((site) => createVolumetricCraterGeo(site.radius, site.radius * 1.1, site.depth, site.rimHeight, 0, 0, 24));
   }, [elemImpacts]);
 
-  // Build Real 3D Volumetric Trench along the entire skid slide path
-  const trenchGeo = useMemo(() => {
-    if (!crashFrame || crashT === undefined) return null;
-    const pts: { x: number; y: number; z: number }[] = [];
-    const step = Math.max(1, Math.floor(rec.frames.length / 800));
-
-    for (let i = 0; i < rec.frames.length; i += step) {
-      const f = rec.frames[i];
-      if (f.t >= crashT) {
-        pts.push({ x: f.x, y: groundY, z: -f.y });
-      }
-    }
-    if (pts.length < 2) return null;
-
-    const trenchWidth = Math.max(22, model.span * 0.52);
-    const trenchDepth = 2.2 * kRatio;
-    const trenchBermH = 1.8 * kRatio;
-    return createVolumetricTrenchGeo(pts, trenchWidth, trenchDepth, trenchBermH);
-  }, [rec, crashFrame, crashT, groundY, model.span, kRatio]);
+  const trenchWidth = Math.max(22, model.span * 0.52);
 
   useEffect(() => {
     chunks.current = Array.from({ length: DIRT_CHUNKS }, () => ({
@@ -1252,17 +1255,84 @@ function DirtCrashDamageEffects({ rec, timeRef, model }: { rec: FlightRecording;
     }));
     hasErupted.current = false;
     lastChunkEmit.current = -1;
+    lastTrenchTime.current = -1;
   }, [rec]);
 
   useFrame((_, delta) => {
-    if (!isLand) return;
+    if (!isLand || !crashFrame || crashT === undefined) return;
     const t = timeRef.current;
-    const cMesh = chunksMesh.current;
-    if (!cMesh) return;
 
-    if (crashFrame && crashT !== undefined && t >= crashT && !hasErupted.current) {
+    // =========================================================================
+    // ---------- STRICT TIMING RULE: CRATERS NEVER EXIST BEFORE IMPACT --------
+    // =========================================================================
+    if (t < crashT) {
+      if (damageGroupRef.current) damageGroupRef.current.visible = false;
+      return;
+    }
+    if (damageGroupRef.current) damageGroupRef.current.visible = true;
+
+    const dtc = t - crashT;
+
+    // 1. Dynamic Main Crater Explosive Excavation
+    if (mainCraterRef.current) {
+      mainCraterRef.current.visible = true;
+      const blastProg = clamp(dtc / 0.45, 0.05, 1.0);
+      mainCraterRef.current.position.set(crashFrame.x, groundY, -crashFrame.y);
+      mainCraterRef.current.rotation.set(
+        clamp(-pitchDeg * D2R * 0.4, -0.35, 0.35),
+        -hdgRad,
+        clamp(-rollDeg * D2R * 0.4, -0.4, 0.4),
+        "YXZ"
+      );
+      mainCraterRef.current.scale.set(blastProg, blastProg, blastProg);
+    }
+
+    // 2. Dynamic Real-Time 3D Trench Plowing
+    // Carves along the terrain in real-time as the aircraft slides!
+    if (trenchMeshRef.current && (Math.abs(t - lastTrenchTime.current) > 0.14 || lastTrenchTime.current < 0)) {
+      lastTrenchTime.current = t;
+      const pts: { x: number; y: number; z: number }[] = [];
+      const step = Math.max(1, Math.floor(rec.frames.length / 800));
+
+      for (let i = 0; i < rec.frames.length; i += step) {
+        const f = rec.frames[i];
+        if (f.t >= crashT && f.t <= t) {
+          pts.push({ x: f.x, y: groundY, z: -f.y });
+        }
+        if (f.t > t) break;
+      }
+
+      if (pts.length >= 2) {
+        const newGeo = createVolumetricTrenchGeo(pts, trenchWidth, mainCraterDepth * 0.42, mainCraterRimH * 0.65);
+        if (trenchMeshRef.current.geometry) {
+          trenchMeshRef.current.geometry.dispose();
+        }
+        trenchMeshRef.current.geometry = newGeo;
+        trenchMeshRef.current.visible = true;
+      } else {
+        trenchMeshRef.current.visible = false;
+      }
+    }
+
+    // 3. Dynamic Secondary Craters for Detached Wings, Engines, and Tail
+    elemImpacts.forEach((site, i) => {
+      const mesh = secCraterRefs.current[i];
+      if (!mesh) return;
+      if (t < site.landT) {
+        mesh.visible = false;
+      } else {
+        mesh.visible = true;
+        const dtLand = t - site.landT;
+        const kBlast = clamp(dtLand / 0.35, 0.08, 1.0);
+        mesh.position.set(site.x, groundY, site.z);
+        mesh.scale.set(kBlast, kBlast, kBlast);
+      }
+    });
+
+    // 4. Ballistic Rough Chocolate Dirt Chunks Eruption
+    const cMesh = chunksMesh.current;
+    if (cMesh && t >= crashT && !hasErupted.current) {
       hasErupted.current = true;
-      const hdg = crashFrame.hdg * D2R;
       const fwdSpeed = crashFrame.gs * 0.5144 * 0.45;
 
       for (let i = 0; i < 65; i++) {
@@ -1273,9 +1343,9 @@ function DirtCrashDamageEffects({ rec, timeRef, model }: { rec: FlightRecording;
         c.x = crashFrame.x + (Math.random() - 0.5) * 24;
         c.y = groundY + 0.6 + Math.random() * 2.5;
         c.z = -crashFrame.y + (Math.random() - 0.5) * 24;
-        c.vx = Math.sin(hdg) * fwdSpeed + (Math.random() - 0.5) * 28 + WIND_DIR.x * 0.25;
+        c.vx = Math.sin(hdgRad) * fwdSpeed + (Math.random() - 0.5) * 28 + WIND_DIR.x * 0.25;
         c.vy = 9 + Math.random() * 32;
-        c.vz = -Math.cos(hdg) * fwdSpeed + (Math.random() - 0.5) * 28 + WIND_DIR.z * 0.25;
+        c.vz = -Math.cos(hdgRad) * fwdSpeed + (Math.random() - 0.5) * 28 + WIND_DIR.z * 0.25;
         c.rx = Math.random() * Math.PI * 2;
         c.ry = Math.random() * Math.PI * 2;
         c.spin = (Math.random() - 0.5) * 12;
@@ -1283,7 +1353,8 @@ function DirtCrashDamageEffects({ rec, timeRef, model }: { rec: FlightRecording;
       }
     }
 
-    if (crashT !== undefined && t >= crashT && t - crashT < 14.0) {
+    // Continuous plowing up of chocolate dirt as wreckage skids
+    if (t >= crashT && dtc < 14.0) {
       if (t - lastChunkEmit.current > 0.14) {
         lastChunkEmit.current = t;
         const curF = sampleAt(rec, t);
@@ -1312,48 +1383,50 @@ function DirtCrashDamageEffects({ rec, timeRef, model }: { rec: FlightRecording;
     }
 
     const dt = Math.min(0.08, delta);
-    for (let i = 0; i < DIRT_CHUNKS; i++) {
-      const c = chunks.current[i];
-      if (!c.active) {
-        dummy.position.set(0, -2000, 0);
-        dummy.scale.setScalar(0.0001);
+    if (cMesh) {
+      for (let i = 0; i < DIRT_CHUNKS; i++) {
+        const c = chunks.current[i];
+        if (!c.active) {
+          dummy.position.set(0, -2000, 0);
+          dummy.scale.setScalar(0.0001);
+          dummy.updateMatrix();
+          cMesh.setMatrixAt(i, dummy.matrix);
+          continue;
+        }
+
+        c.age += dt;
+        if (c.age >= c.life) {
+          c.active = false;
+          continue;
+        }
+
+        c.vy -= 9.81 * dt;
+        c.x += c.vx * dt;
+        c.y += c.vy * dt;
+        c.z += c.vz * dt;
+
+        if (c.y < groundY + c.scale * 0.4) {
+          c.y = groundY + c.scale * 0.4;
+          c.vx *= 0.6;
+          c.vz *= 0.6;
+          c.vy = 0;
+        }
+
+        dummy.position.set(c.x, c.y, c.z);
+        dummy.rotation.set(c.rx + c.spin * c.age, c.ry + c.spin * c.age * 0.7, 0);
+        dummy.scale.setScalar(c.scale);
         dummy.updateMatrix();
         cMesh.setMatrixAt(i, dummy.matrix);
-        continue;
       }
-
-      c.age += dt;
-      if (c.age >= c.life) {
-        c.active = false;
-        continue;
-      }
-
-      c.vy -= 9.81 * dt;
-      c.x += c.vx * dt;
-      c.y += c.vy * dt;
-      c.z += c.vz * dt;
-
-      if (c.y < groundY + c.scale * 0.4) {
-        c.y = groundY + c.scale * 0.4;
-        c.vx *= 0.6;
-        c.vz *= 0.6;
-        c.vy = 0;
-      }
-
-      dummy.position.set(c.x, c.y, c.z);
-      dummy.rotation.set(c.rx + c.spin * c.age, c.ry + c.spin * c.age * 0.7, 0);
-      dummy.scale.setScalar(c.scale);
-      dummy.updateMatrix();
-      cMesh.setMatrixAt(i, dummy.matrix);
+      cMesh.instanceMatrix.needsUpdate = true;
     }
-    cMesh.instanceMatrix.needsUpdate = true;
 
-    // Displaced 3D Shattered Earth Slabs tilted around Crater Rim
+    // 5. Displaced 3D Shattered Earth Slabs around Crater Rim
     const sMesh = slabsMesh.current;
-    if (sMesh && crashFrame && crashT !== undefined && t >= crashT) {
+    if (sMesh && t >= crashT) {
       for (let i = 0; i < DIRT_SLABS; i++) {
         const theta = (i / DIRT_SLABS) * Math.PI * 2;
-        const rad = mainCraterRadius * (0.85 + (i % 3) * 0.16);
+        const rad = mainCraterRadiusX * (0.85 + (i % 3) * 0.16);
         const px = crashFrame.x + Math.cos(theta) * rad;
         const pz = -crashFrame.y + Math.sin(theta) * rad;
         const tiltX = (Math.sin(theta) * 0.35);
@@ -1372,34 +1445,37 @@ function DirtCrashDamageEffects({ rec, timeRef, model }: { rec: FlightRecording;
   if (!isLand || !crashFrame || crashT === undefined) return null;
 
   return (
-    <group>
-      {/* 1. REAL 3D VOLUMETRIC MAIN IMPACT CRATER (Sunken Basin & Raised Rim Lips) */}
+    <group ref={damageGroupRef} visible={false}>
+      {/* 1. REAL 3D VOLUMETRIC MAIN IMPACT CRATER (Attitude & Physics Oriented) */}
       <mesh
-        position={[crashFrame.x, groundY, -crashFrame.y]}
+        ref={mainCraterRef}
         geometry={mainCraterGeo}
+        visible={false}
       >
         <meshLambertMaterial color="#321a0d" flatShading side={THREE.DoubleSide} />
       </mesh>
 
-      {/* 2. REAL 3D VOLUMETRIC GOUGED CANYON TRENCH (Carved Directly into the Ground) */}
-      {trenchGeo && (
-        <mesh geometry={trenchGeo}>
-          <meshLambertMaterial color="#382012" flatShading side={THREE.DoubleSide} />
-        </mesh>
-      )}
+      {/* 2. REAL 3D VOLUMETRIC GOUGED CANYON TRENCH (Dynamically Extruded in Real Time) */}
+      <mesh
+        ref={trenchMeshRef}
+        visible={false}
+      >
+        <meshLambertMaterial color="#382012" flatShading side={THREE.DoubleSide} />
+      </mesh>
 
       {/* 3. REAL 3D SECONDARY IMPACT CRATERS (Wings, Engines & Tail Touchdown Sites) */}
       {elemImpacts.map((site, i) => (
         <mesh
           key={i}
-          position={[site.x, groundY, site.z]}
+          ref={(el) => { secCraterRefs.current[i] = el; }}
           geometry={secCraterGeos[i]}
+          visible={false}
         >
           <meshLambertMaterial color="#2d170a" flatShading side={THREE.DoubleSide} />
         </mesh>
       ))}
 
-      {/* 4. REAL 3D VOLUMETRIC SHATTERED EARTH SLABS & CRUST PLATES */}
+      {/* 4. REAL 3D VOLUMETRIC SHATTERED EARTH SLABS */}
       <instancedMesh ref={slabsMesh} args={[undefined, undefined, DIRT_SLABS]}>
         <boxGeometry args={[1, 1, 1]} />
         <meshLambertMaterial color="#422513" flatShading />
@@ -1637,7 +1713,6 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
   const camTarget = useRef(new THREE.Vector3());
   const init = useRef(false);
 
-  // Interactive mouse drag orbit angles & zoom distance
   const orbitYaw = useRef(0);
   const orbitPitch = useRef(0.2);
   const orbitDist = useRef(1.0);
@@ -1647,7 +1722,6 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
   const smokeTrail = useRef<THREE.InstancedMesh>(null);
   const sparksTrail = useRef<THREE.InstancedMesh>(null);
   const waterSprayTrail = useRef<THREE.InstancedMesh>(null);
-  const scrapeTrail = useRef<{ x: number; y: number; z: number }[]>([]);
   const trailPts = useRef<{ x: number; y: number; z: number; t: number }[]>([]);
   const dummy = useMemo(() => new THREE.Object3D(), []);
   const TR = 80;
@@ -1661,7 +1735,6 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     return new THREE.Vector3(f.x + Math.cos(hdg) * 900 + 300, rec.terrainElevation * FT2M + 45, -f.y + Math.sin(hdg) * 900 - 200);
   }, [rec]);
 
-  // Interactive Mouse Dragging to rotate / grab camera & Wheel to zoom
   useEffect(() => {
     const el = gl.domElement;
     const onDown = (e: PointerEvent) => {
@@ -1696,11 +1769,9 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     };
   }, [gl]);
 
-  // Reset orbit parameters when switching views
   useEffect(() => {
     init.current = false;
     trailPts.current = [];
-    scrapeTrail.current = [];
     if (view === "CHASE") {
       orbitYaw.current = 0;
       orbitPitch.current = 0.2;
@@ -1725,13 +1796,11 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
 
     let posY = Math.max(y, (f.onGround || f.crashed) ? onGroundY : groundY + bellyH);
 
-    // Realistic Water Bobbing when ditched on ocean
     if (f.floatingOnWater && f.onGround) {
       posY += Math.sin(clock.elapsedTime * 2.2) * 0.22;
     }
     g.position.set(f.x, posY, -f.y);
 
-    // Roll tilt if a gear collapsed during hard landing
     let rollTilt = 0;
     if (f.onGround) {
       if (f.gearIntact?.left === false && (f.gearIntact?.right ?? true)) rollTilt = -7 * D2R;
@@ -1749,10 +1818,8 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
       g.rotation.x += Math.cos(clock.elapsedTime * 1.4) * 0.015;
     }
 
-    // Aircraft NEVER vanishes into thin air!
     g.visible = true;
 
-    // Piece-by-piece structural visibility based on physics damage
     parts.noseGroup.visible = f.noseIntact !== false;
     parts.fin.visible = f.tailIntact !== false;
     parts.rudder.visible = f.tailIntact !== false && (f.rudderIntact !== false);
@@ -1767,7 +1834,6 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     parts.elevL.visible = f.leftHStabIntact !== false;
     parts.elevR.visible = f.rightHStabIntact !== false;
 
-    // Individual landing gears with realistic collapse posture
     parts.gearNose.visible = f.gear && (f.gearIntact?.nose !== false);
     parts.gearLeft.visible = f.gear && (f.gearIntact?.left !== false);
     parts.gearRight.visible = f.gear && (f.gearIntact?.right !== false);
@@ -1788,23 +1854,19 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
       parts.gearNose.position.y = -r * 0.7;
     }
 
-    // Control surfaces deflection
     parts.rudder.rotation.y = f.rudder * D2R;
     parts.elevL.rotation.x = -f.elev * D2R * 0.8; parts.elevR.rotation.x = -f.elev * D2R * 0.8;
     parts.ailR.rotation.x = -f.ail * D2R; parts.ailL.rotation.x = f.ail * D2R;
     parts.flapL.rotation.x = f.flaps * D2R * 0.9; parts.flapR.rotation.x = f.flaps * D2R * 0.9;
 
-    // Spoilers deployment
     parts.spoilers.forEach((sp) => {
       sp.rotation.x = -f.spoilers * 48 * D2R;
     });
 
-    // Spinners rotation
     parts.spinners.forEach((sp, i) => {
       sp.rotation.z += ((f.n1[i] ?? 20) * 0.08);
     });
 
-    // Individual engines visibility & flame
     const engLost = f.engineFail.every(Boolean) && !f.tailIntact;
     const burnIdx = Math.max(0, f.engineFail.findIndex(Boolean));
     parts.engines.forEach((e, i) => {
@@ -1820,7 +1882,6 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
       }
     });
 
-    // Ground Friction Sparks
     const spMesh = sparksTrail.current;
     if (spMesh) {
       const isWater = f.floatingOnWater || rec.terrain === "ocean";
@@ -1843,7 +1904,6 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
       spMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // Water Spray Plumes for Emergency Water Ditching
     const wsMesh = waterSprayTrail.current;
     if (wsMesh) {
       const spraying = (f.hasWaterSpray || (f.onGround && (f.floatingOnWater || rec.terrain === "ocean") && f.gs > 4));
@@ -1868,7 +1928,6 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
       wsMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // Engine Fire Smoke Trail
     const sm = smokeTrail.current;
     if (sm) {
       const burning = f.fire && !f.crashed;
