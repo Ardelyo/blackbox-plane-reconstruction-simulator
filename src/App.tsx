@@ -72,6 +72,33 @@ const SIM_PRESETS: SimPreset[] = [
     description: "Configured on 3° glideslope for runway 36. Maintain 140 kts, flare at 30 ft and deploy spoilers on touchdown for a smooth landing.",
   },
   {
+    id: "belly-landing",
+    name: "EMERGENCY BELLY LANDING (A320, 800 FT)",
+    aircraft: "A320",
+    terrain: "airport",
+    terrainElevation: 0,
+    initial: { alt: 800, ias: 135, hdg: 0, x: 0, y: -4500, flaps: 30, gear: false, ap: false, throttle: 0.40, pitch: 3.0 },
+    description: "Gear stuck up. Fly stabilized approach, flare smoothly at 20 ft, and slide to a controlled halt with friction sparks (no explosion!).",
+  },
+  {
+    id: "hard-landing",
+    name: "HARD LANDING & GEAR COLLAPSE (B737, 700 FT)",
+    aircraft: "B737",
+    terrain: "airport",
+    terrainElevation: 0,
+    initial: { alt: 700, ias: 155, hdg: 0, x: 0, y: -3500, flaps: 15, gear: true, ap: false, throttle: 0.18, pitch: -1.0 },
+    description: "High descent rate (~1200 FPM). Touch down hard to trigger main gear strut collapse, engine nacelle runway scrape, and survivable rollout.",
+  },
+  {
+    id: "overspeed-dive",
+    name: "OVERSPEED DIVE & STRUCTURAL BREAKUP (B737, FL180)",
+    aircraft: "B737",
+    terrain: "ocean",
+    terrainElevation: 0,
+    initial: { alt: 18000, ias: 330, hdg: 180, x: 0, y: 0, flaps: 0, gear: false, ap: false, throttle: 1.0, pitch: -20 },
+    description: "Steep full-thrust dive. As airspeed exceeds VMO (340 kts) past 420+ kts, observe progressive piece-by-piece fracture: radome, stabilizers, tail fin, wings, and engines ripping off.",
+  },
+  {
     id: "cruise",
     name: "FREE FLIGHT CRUISE (B737, 5,000 FT)",
     aircraft: "B737",
@@ -429,6 +456,7 @@ export default function App() {
             simCmdRef.current,
             ac,
             groundM,
+            simTerrain,
             dt,
             simTimeRef.current,
             (t, text, severity) => {
@@ -694,8 +722,40 @@ export default function App() {
                     FLAPS {Math.round(frame.flaps)}°  GEAR {frame.gear ? "DOWN" : "UP"}  {frame.ap ? "A/P CMD" : "MANUAL"}
                   </div>
                   {frame.landingQuality && (
-                    <div className="text-[#ffcc00] font-bold mt-1">
-                      LANDING STATUS: {frame.landingQuality}
+                    <div
+                      className={`font-bold mt-1 tracking-wider ${
+                        frame.landingQuality === "SMOOTH" || frame.landingQuality === "NORMAL"
+                          ? "text-[#33ff55]"
+                          : frame.landingQuality === "FIRM"
+                          ? "text-[#ffcc00]"
+                          : frame.landingQuality === "BELLY_SLIDE" || frame.landingQuality === "HARD"
+                          ? "text-[#ffaa33]"
+                          : "text-red-500"
+                      }`}
+                    >
+                      TOUCHDOWN: {frame.landingQuality.replace(/_/g, " ")}
+                    </div>
+                  )}
+                  {/* Real-time Piece-by-Piece Damage Readout */}
+                  {(frame.leftWingIntact === false ||
+                    frame.rightWingIntact === false ||
+                    frame.tailIntact === false ||
+                    frame.leftHStabIntact === false ||
+                    frame.noseIntact === false ||
+                    frame.engineDetached?.some(Boolean) ||
+                    frame.gearIntact?.left === false ||
+                    frame.gearIntact?.right === false ||
+                    frame.gearIntact?.nose === false) && (
+                    <div className="mt-1 text-[10px] text-red-400 font-bold space-y-0.5">
+                      {frame.noseIntact === false && <div>• RADOME / NOSE CONE SEPARATED</div>}
+                      {frame.tailIntact === false && <div>• VERTICAL STABILIZER SEPARATED</div>}
+                      {frame.leftHStabIntact === false && <div>• HORIZONTAL STABILIZERS SEPARATED</div>}
+                      {frame.leftWingIntact === false && <div>• LEFT WING STRUCTURAL FRACTURE</div>}
+                      {frame.rightWingIntact === false && <div>• RIGHT WING STRUCTURAL FRACTURE</div>}
+                      {frame.gearIntact?.left === false && <div>• LEFT MAIN GEAR COLLAPSED</div>}
+                      {frame.gearIntact?.right === false && <div>• RIGHT MAIN GEAR COLLAPSED</div>}
+                      {frame.gearIntact?.nose === false && <div>• NOSE GEAR COLLAPSED</div>}
+                      {frame.engineDetached?.some(Boolean) && <div>• ENGINES SEPARATED FROM PYLONS</div>}
                     </div>
                   )}
                 </div>

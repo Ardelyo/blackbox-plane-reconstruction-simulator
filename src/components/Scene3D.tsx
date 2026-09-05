@@ -21,18 +21,30 @@ function mulberry32(seed: number) {
   };
 }
 
-// ---------------- Aircraft builder ----------------
+// ---------------- Aircraft builder (Modular Piece-by-Piece Architecture) ----------------
 interface AircraftParts {
   group: THREE.Group;
+  noseGroup: THREE.Group;
+  cockpit: THREE.Mesh;
+  fus: THREE.Mesh;
+  windows: THREE.Group;
+  tailCone: THREE.Mesh;
+  wingL: THREE.Group;
+  wingR: THREE.Group;
+  ailL: THREE.Mesh;
+  ailR: THREE.Mesh;
+  flapL: THREE.Mesh;
+  flapR: THREE.Mesh;
+  spoilers: THREE.Mesh[];
+  hStabL: THREE.Group;
+  hStabR: THREE.Group;
+  elevL: THREE.Mesh;
+  elevR: THREE.Mesh;
   fin: THREE.Group;
   rudder: THREE.Mesh;
-  elevL: THREE.Mesh; elevR: THREE.Mesh;
-  ailL: THREE.Mesh; ailR: THREE.Mesh;
-  flapL: THREE.Mesh; flapR: THREE.Mesh;
-  spoilers: THREE.Mesh[];
-  wings: THREE.Mesh[];
-  wingL: THREE.Mesh; wingR: THREE.Mesh;
-  gear: THREE.Group;
+  gearNose: THREE.Group;
+  gearLeft: THREE.Group;
+  gearRight: THREE.Group;
   engines: THREE.Group[];
   spinners: THREE.Mesh[];
   flames: THREE.Mesh[];
@@ -58,43 +70,56 @@ export function buildAircraft(model: AircraftModel): AircraftParts {
   const matWing = new THREE.MeshLambertMaterial({ color: "#c2c4c9", side: THREE.DoubleSide });
   const matCtrl = new THREE.MeshLambertMaterial({ color: "#a9abb0", side: THREE.DoubleSide });
 
-  // fuselage
-  const fus = new THREE.Mesh(new THREE.CylinderGeometry(r, r, L * 0.62, 20), matFus);
-  fus.rotation.x = -Math.PI / 2; group.add(fus);
+  // 1. Nose & Radome Section
+  const noseGroup = new THREE.Group();
   const nose = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.18, r, L * 0.15, 20), matFus);
-  nose.rotation.x = -Math.PI / 2; nose.position.z = -(L * 0.31 + L * 0.075); group.add(nose);
+  nose.rotation.x = -Math.PI / 2;
+  nose.position.z = -(L * 0.31 + L * 0.075);
+  noseGroup.add(nose);
+
   const noseCap = new THREE.Mesh(new THREE.SphereGeometry(r * 0.2, 10, 10), matDark);
-  noseCap.position.z = -(L * 0.31 + L * 0.15); group.add(noseCap);
-  const tail = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.22, L * 0.26, 20), matFus);
-  tail.rotation.x = -Math.PI / 2 - 0.1; tail.position.set(0, r * 0.28, L * 0.31 + L * 0.125); group.add(tail);
-  // cockpit windows
+  noseCap.position.z = -(L * 0.31 + L * 0.15);
+  noseGroup.add(noseCap);
+  group.add(noseGroup);
+
+  // 2. Cockpit Windows
   const cockpit = new THREE.Mesh(new THREE.BoxGeometry(r * 1.7, r * 0.32, r * 0.9), matDark);
-  cockpit.position.set(0, r * 0.42, -(L * 0.31 + L * 0.07)); group.add(cockpit);
-  // window strips + cheatline
+  cockpit.position.set(0, r * 0.42, -(L * 0.31 + L * 0.07));
+  group.add(cockpit);
+
+  // 3. Center Fuselage
+  const fus = new THREE.Mesh(new THREE.CylinderGeometry(r, r, L * 0.62, 20), matFus);
+  fus.rotation.x = -Math.PI / 2;
+  group.add(fus);
+
+  // 4. Windows & Cheatline
+  const windows = new THREE.Group();
   for (const sgn of [-1, 1]) {
     const win = new THREE.Mesh(new THREE.BoxGeometry(0.12, r * 0.22, L * 0.58), matDark);
-    win.position.set(sgn * r * 0.98, r * 0.35, 0); group.add(win);
+    win.position.set(sgn * r * 0.98, r * 0.35, 0);
+    windows.add(win);
     const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.12, r * 0.28, L * 0.62), matStripe);
-    stripe.position.set(sgn * r * 0.995, -r * 0.05, 0); group.add(stripe);
+    stripe.position.set(sgn * r * 0.995, -r * 0.05, 0);
+    windows.add(stripe);
   }
+  group.add(windows);
 
-  // wings
+  // 5. Tail Cone
+  const tailCone = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.22, L * 0.26, 20), matFus);
+  tailCone.rotation.x = -Math.PI / 2 - 0.1;
+  tailCone.position.set(0, r * 0.28, L * 0.31 + L * 0.125);
+  group.add(tailCone);
+
+  // 6. Wings (Piece-by-piece Left and Right groups)
   const cr = L * 0.17, ct = cr * 0.3, half = span / 2;
   const sweep = Math.tan(27 * D2R) * (half - r);
   const wingFwd = -L * 0.02;
   const wingShape = trapezoid(r * 0.6, wingFwd + cr / 2, wingFwd - cr / 2, half, wingFwd + cr / 2 - sweep, wingFwd + cr / 2 - sweep - ct);
   const wingGeo = new THREE.ExtrudeGeometry(wingShape, { depth: r * 0.28, bevelEnabled: false });
-  const wings: THREE.Mesh[] = [];
-  for (const sgn of [1, -1]) {
-    const w = new THREE.Mesh(wingGeo, matWing);
-    w.rotation.order = "ZYX";
-    w.rotation.x = -Math.PI / 2;
-    w.scale.x = sgn;
-    w.rotation.z = sgn * 5 * D2R;
-    w.position.y = -r * 0.45;
-    group.add(w); wings.push(w);
-  }
-  // ailerons & flaps (hinged boxes at trailing edge; hinge at local z=0, surface extends aft)
+
+  const chordAt = (x: number) => cr - ((cr - ct) * (x - r * 0.6)) / (half - r * 0.6);
+  const teAt = (x: number) => -(wingFwd + cr / 2 - (sweep * (x - r * 0.6)) / (half - r * 0.6) - chordAt(x));
+
   const mkSurface = (x0: number, x1: number, chord: number, mat: THREE.Material) => {
     const len = x1 - x0;
     const g = new THREE.BoxGeometry(len, r * 0.12, chord);
@@ -103,81 +128,119 @@ export function buildAircraft(model: AircraftModel): AircraftParts {
     m.userData.chord = chord;
     return m;
   };
-  // world z (aft positive) of wing trailing edge at spanwise station x
-  const chordAt = (x: number) => cr - ((cr - ct) * (x - r * 0.6)) / (half - r * 0.6);
-  const teAt = (x: number) => -(wingFwd + cr / 2 - (sweep * (x - r * 0.6)) / (half - r * 0.6) - chordAt(x));
+
+  const wingL = new THREE.Group();
+  const wingR = new THREE.Group();
+
+  // Wing panels
+  const wLMesh = new THREE.Mesh(wingGeo, matWing);
+  wLMesh.rotation.order = "ZYX";
+  wLMesh.rotation.x = -Math.PI / 2;
+  wLMesh.scale.x = -1;
+  wLMesh.rotation.z = -5 * D2R;
+  wLMesh.position.y = -r * 0.45;
+  wingL.add(wLMesh);
+
+  const wRMesh = new THREE.Mesh(wingGeo, matWing);
+  wRMesh.rotation.order = "ZYX";
+  wRMesh.rotation.x = -Math.PI / 2;
+  wRMesh.scale.x = 1;
+  wRMesh.rotation.z = 5 * D2R;
+  wRMesh.position.y = -r * 0.45;
+  wingR.add(wRMesh);
+
+  // Winglets
+  const wletL = new THREE.Mesh(new THREE.BoxGeometry(0.12, r * 0.65, cr * 0.3), matStripe);
+  wletL.position.set(-half, -r * 0.45 + Math.tan(5 * D2R) * half + r * 0.3, teAt(half) - cr * 0.14);
+  wingL.add(wletL);
+
+  const wletR = new THREE.Mesh(new THREE.BoxGeometry(0.12, r * 0.65, cr * 0.3), matStripe);
+  wletR.position.set(half, -r * 0.45 + Math.tan(5 * D2R) * half + r * 0.3, teAt(half) - cr * 0.14);
+  wingR.add(wletR);
+
+  // Ailerons, Flaps, Spoilers
   const ailL = mkSurface(half * 0.7, half * 0.95, cr * 0.22, matCtrl);
   const ailR = mkSurface(half * 0.7, half * 0.95, cr * 0.22, matCtrl);
   const flapL = mkSurface(r * 0.7, half * 0.62, cr * 0.28, matCtrl);
   const flapR = mkSurface(r * 0.7, half * 0.62, cr * 0.28, matCtrl);
-  const placeSurf = (m: THREE.Mesh, x0: number, x1: number, sgn: number) => {
+
+  const placeSurfToGroup = (targetGroup: THREE.Group, m: THREE.Mesh, x0: number, x1: number, sgn: number) => {
     const xm = (x0 + x1) / 2;
     const chord = m.userData.chord as number;
     m.position.set(sgn * xm, -r * 0.45 + Math.tan(5 * D2R) * xm + r * 0.14, teAt(xm) - chord * 0.7);
-    group.add(m);
+    targetGroup.add(m);
   };
-  placeSurf(ailR, half * 0.7, half * 0.95, 1); placeSurf(ailL, half * 0.7, half * 0.95, -1);
-  placeSurf(flapR, r * 0.7, half * 0.62, 1); placeSurf(flapL, r * 0.7, half * 0.62, -1);
+  placeSurfToGroup(wingR, ailR, half * 0.7, half * 0.95, 1);
+  placeSurfToGroup(wingL, ailL, half * 0.7, half * 0.95, -1);
+  placeSurfToGroup(wingR, flapR, r * 0.7, half * 0.62, 1);
+  placeSurfToGroup(wingL, flapL, r * 0.7, half * 0.62, -1);
 
-  // spoilers (upper wing surface panels)
   const spoilers: THREE.Mesh[] = [];
   for (const sgn of [1, -1]) {
     const spW = half * 0.26;
     const spChord = cr * 0.22;
     const spX = half * 0.44;
     const spGeo = new THREE.BoxGeometry(spW, r * 0.08, spChord);
-    spGeo.translate(0, 0, -spChord / 2); // hinge at spoiler leading edge
+    spGeo.translate(0, 0, -spChord / 2);
     const spMesh = new THREE.Mesh(spGeo, matCtrl);
     spMesh.position.set(sgn * spX, -r * 0.45 + Math.tan(5 * D2R) * spX + r * 0.18, teAt(spX) - cr * 0.32);
-    group.add(spMesh);
+    if (sgn === -1) wingL.add(spMesh);
+    else wingR.add(spMesh);
     spoilers.push(spMesh);
   }
 
-  // winglets at wingtips
-  for (const sgn of [1, -1]) {
-    const wlet = new THREE.Mesh(new THREE.BoxGeometry(0.12, r * 0.65, cr * 0.3), matStripe);
-    wlet.position.set(sgn * half, -r * 0.45 + Math.tan(5 * D2R) * half + r * 0.3, teAt(half) - cr * 0.14);
-    group.add(wlet);
-  }
+  group.add(wingL);
+  group.add(wingR);
 
-  // horizontal stabilizer + elevators (shape y = forward = -z)
+  // 7. Horizontal Stabilizers & Elevators (Left & Right separate groups)
   const hs = span * 0.19, hcr = L * 0.09, hct = hcr * 0.4, hsweep = Math.tan(30 * D2R) * hs;
-  const hFwd = -(L * 0.31 + L * 0.17); // forward coordinate (negative = aft)
+  const hFwd = -(L * 0.31 + L * 0.17);
   const hShape = trapezoid(r * 0.3, hFwd + hcr / 2, hFwd - hcr / 2, hs, hFwd + hcr / 2 - hsweep, hFwd + hcr / 2 - hsweep - hct);
   const hGeo = new THREE.ExtrudeGeometry(hShape, { depth: r * 0.14, bevelEnabled: false });
-  const tailGroup = new THREE.Group();
-  for (const sgn of [1, -1]) {
-    const h = new THREE.Mesh(hGeo, matWing);
-    h.rotation.x = -Math.PI / 2; h.scale.x = sgn; h.position.y = r * 0.45;
-    tailGroup.add(h);
-  }
+
+  const hStabL = new THREE.Group();
+  const hStabR = new THREE.Group();
+
+  const hMeshL = new THREE.Mesh(hGeo, matWing);
+  hMeshL.rotation.x = -Math.PI / 2; hMeshL.scale.x = -1; hMeshL.position.y = r * 0.45;
+  hStabL.add(hMeshL);
+
+  const hMeshR = new THREE.Mesh(hGeo, matWing);
+  hMeshR.rotation.x = -Math.PI / 2; hMeshR.scale.x = 1; hMeshR.position.y = r * 0.45;
+  hStabR.add(hMeshR);
+
   const elevL = mkSurface(r * 0.4, hs * 0.95, hcr * 0.35, matCtrl);
   const elevR = mkSurface(r * 0.4, hs * 0.95, hcr * 0.35, matCtrl);
-  for (const [m, sgn] of [[elevR, 1], [elevL, -1]] as [THREE.Mesh, number][]) {
-    const xm = (r * 0.4 + hs * 0.95) / 2;
-    const frac = (xm - r * 0.3) / (hs - r * 0.3);
-    const teZ = -(hFwd + hcr / 2 - hsweep * frac - (hcr - (hcr - hct) * frac));
-    m.position.set(sgn * xm, r * 0.45 + r * 0.07, teZ - hcr * 0.35 * 0.7);
-    tailGroup.add(m);
-  }
-  group.add(tailGroup);
+  const xmH = (r * 0.4 + hs * 0.95) / 2;
+  const fracH = (xmH - r * 0.3) / (hs - r * 0.3);
+  const teZH = -(hFwd + hcr / 2 - hsweep * fracH - (hcr - (hcr - hct) * fracH));
 
-  // vertical fin + rudder (fixed to rear tail cone, not in cockpit)
+  elevL.position.set(-xmH, r * 0.45 + r * 0.07, teZH - hcr * 0.35 * 0.7);
+  hStabL.add(elevL);
+
+  elevR.position.set(xmH, r * 0.45 + r * 0.07, teZH - hcr * 0.35 * 0.7);
+  hStabR.add(elevR);
+
+  group.add(hStabL);
+  group.add(hStabR);
+
+  // 8. Vertical Fin & Rudder (Aft tail cone placement)
   const fin = new THREE.Group();
   const fh = L * (model.key === "A300" ? 0.155 : 0.135), fcr = L * 0.16, fct = fcr * 0.45, fsweep = Math.tan(38 * D2R) * fh;
   const fRootZ = L * 0.31 + L * 0.02;
   const finShape = trapezoid(0, fRootZ, fRootZ + fcr, fh, fRootZ + fsweep, fRootZ + fsweep + fct);
-  // shape: x = height, y = aft position ; rotate so x->up, y->+z
   const finGeo = new THREE.ExtrudeGeometry(finShape, { depth: r * 0.16, bevelEnabled: false });
   finGeo.translate(0, 0, -r * 0.08);
+
   const finMesh = new THREE.Mesh(finGeo, matTail);
-  finMesh.rotation.set(0, Math.PI / 2, Math.PI / 2); // local x->y(up), local y->z(aft)
+  finMesh.rotation.set(0, Math.PI / 2, Math.PI / 2);
   finMesh.position.set(0, r * 0.8, 0);
   fin.add(finMesh);
-  // logo band on fin
+
   const band = new THREE.Mesh(new THREE.BoxGeometry(r * 0.2, fh * 0.5, fcr * 0.25), matStripe);
   band.position.set(0, r * 0.8 + fh * 0.5, fRootZ + fsweep * 0.5 + fcr * 0.4);
   fin.add(band);
+
   const rudGeo = new THREE.BoxGeometry(r * 0.12, fh * 0.85, fcr * 0.3);
   rudGeo.translate(0, fh * 0.45, fcr * 0.15);
   const rudder = new THREE.Mesh(rudGeo, matCtrl);
@@ -185,27 +248,37 @@ export function buildAircraft(model: AircraftModel): AircraftParts {
   fin.add(rudder);
   group.add(fin);
 
-  // engines
+  // 9. Engines (Modular per-engine groups with spinners)
   const engines: THREE.Group[] = [];
   const spinners: THREE.Mesh[] = [];
   const flames: THREE.Mesh[] = [];
   const matFlame = new THREE.MeshBasicMaterial({ color: "#ff7a00", transparent: true, opacity: 0.85 });
   const er = r * 0.55, el = L * 0.11;
+
   const makeEngine = (x: number, y: number, z: number) => {
     const g = new THREE.Group();
     const nac = new THREE.Mesh(new THREE.CylinderGeometry(er * 0.92, er, el, 16), matEng);
     nac.rotation.x = -Math.PI / 2; g.add(nac);
+
     const inlet = new THREE.Mesh(new THREE.CylinderGeometry(er * 0.8, er * 0.8, 0.3, 16), matDark);
     inlet.rotation.x = -Math.PI / 2; inlet.position.z = -el / 2 - 0.1; g.add(inlet);
+
     const spinner = new THREE.Mesh(new THREE.ConeGeometry(er * 0.28, er * 0.5, 12), matDark);
-    spinner.rotation.x = -Math.PI / 2; spinner.position.z = -el / 2 + 0.1; g.add(spinner); spinners.push(spinner);
+    spinner.rotation.x = -Math.PI / 2; spinner.position.z = -el / 2 + 0.1; g.add(spinner);
+    spinners.push(spinner);
+
     const pylon = new THREE.Mesh(new THREE.BoxGeometry(er * 0.3, er * 1.1, el * 0.6), matFus);
     pylon.position.set(0, er * 0.9, el * 0.05); g.add(pylon);
+
     const flame = new THREE.Mesh(new THREE.ConeGeometry(er * 0.9, el * 1.6, 10), matFlame);
     flame.rotation.x = Math.PI / 2; flame.position.z = el / 2 + el * 0.8; flame.visible = false;
     g.add(flame); flames.push(flame);
-    g.position.set(x, y, z); group.add(g); engines.push(g);
+
+    g.position.set(x, y, z);
+    group.add(g);
+    engines.push(g);
   };
+
   const wingZAt = (x: number) => -(wingFwd + cr / 2 - (sweep * (x - r * 0.6)) / (half - r * 0.6)) - cr * 0.1;
   if (model.engineMount === "tail-tri") {
     makeEngine(half * 0.34, -r * 1.05, wingZAt(half * 0.34) - el * 0.3);
@@ -220,18 +293,53 @@ export function buildAircraft(model: AircraftModel): AircraftParts {
     for (const s of [-1, 1]) makeEngine(s * half * 0.36, -r * 1.05, wingZAt(half * 0.36) - el * 0.3);
   }
 
-  // landing gear
-  const gear = new THREE.Group();
+  // 10. Landing Gears (Nose, Left Main, Right Main independent groups)
   const wheelGeo = new THREE.CylinderGeometry(r * 0.28, r * 0.28, r * 0.3, 10);
   const strut = new THREE.CylinderGeometry(r * 0.08, r * 0.08, r * 1.3, 6);
-  const mkGear = (x: number, z: number) => {
-    const s = new THREE.Mesh(strut, matDark); s.position.set(x, -r * 1.4, z); gear.add(s);
-    const w = new THREE.Mesh(wheelGeo, matDark); w.rotation.z = Math.PI / 2; w.position.set(x, -r * 2.0, z); gear.add(w);
-  };
-  mkGear(0, -(L * 0.31 + L * 0.02)); mkGear(r * 1.1, wingFwd * -1 + cr * 0.15); mkGear(-r * 1.1, wingFwd * -1 + cr * 0.15);
-  group.add(gear);
 
-  return { group, fin, rudder, elevL, elevR, ailL, ailR, flapL, flapR, spoilers, wings, wingL: wings[1], wingR: wings[0], gear, engines, spinners, flames, L };
+  const createGearAssembly = (x: number, z: number) => {
+    const g = new THREE.Group();
+    const s = new THREE.Mesh(strut, matDark); s.position.set(x, -r * 1.4, z); g.add(s);
+    const w = new THREE.Mesh(wheelGeo, matDark); w.rotation.z = Math.PI / 2; w.position.set(x, -r * 2.0, z); g.add(w);
+    return g;
+  };
+
+  const gearNose = createGearAssembly(0, -(L * 0.31 + L * 0.02));
+  const gearLeft = createGearAssembly(-r * 1.1, wingFwd * -1 + cr * 0.15);
+  const gearRight = createGearAssembly(r * 1.1, wingFwd * -1 + cr * 0.15);
+
+  group.add(gearNose);
+  group.add(gearLeft);
+  group.add(gearRight);
+
+  return {
+    group,
+    noseGroup,
+    cockpit,
+    fus,
+    windows,
+    tailCone,
+    wingL,
+    wingR,
+    ailL,
+    ailR,
+    flapL,
+    flapR,
+    spoilers,
+    hStabL,
+    hStabR,
+    elevL,
+    elevR,
+    fin,
+    rudder,
+    gearNose,
+    gearLeft,
+    gearRight,
+    engines,
+    spinners,
+    flames,
+    L,
+  };
 }
 
 // ---------------- Terrain textures ----------------
@@ -253,7 +361,6 @@ function makeTerrainTexture(type: TerrainType, seed = 7): THREE.CanvasTexture {
       const w = 6 + rnd() * 40, h = 6 + rnd() * 40;
       ctx.fillRect(rnd() * N, rnd() * N, w, h);
     }
-    // roads
     ctx.strokeStyle = "#8a8a80"; ctx.lineWidth = 1.2;
     for (let i = 0; i < 40; i++) {
       ctx.beginPath();
@@ -262,7 +369,6 @@ function makeTerrainTexture(type: TerrainType, seed = 7): THREE.CanvasTexture {
       if (v) { ctx.moveTo(p, 0); ctx.lineTo(p + (rnd() - 0.5) * 200, N); } else { ctx.moveTo(0, p); ctx.lineTo(N, p + (rnd() - 0.5) * 200); }
       ctx.stroke();
     }
-    // rivers
     ctx.strokeStyle = "#2f5fd0"; ctx.lineWidth = 5; ctx.lineCap = "round";
     for (let i = 0; i < 5; i++) {
       ctx.beginPath();
@@ -271,7 +377,6 @@ function makeTerrainTexture(type: TerrainType, seed = 7): THREE.CanvasTexture {
       while (y < N) { x += (rnd() - 0.5) * 120; y += 60 + rnd() * 80; ctx.lineTo(x, y); }
       ctx.stroke();
     }
-    // towns
     for (let i = 0; i < 25; i++) {
       const cx = rnd() * N, cy = rnd() * N;
       for (let k = 0; k < 60; k++) {
@@ -290,7 +395,6 @@ function makeTerrainTexture(type: TerrainType, seed = 7): THREE.CanvasTexture {
 
   if (type === "coastal") {
     drawLand();
-    // water region: south-west half beyond the diagonal x + y < -14000 (world metres)
     ctx.save();
     ctx.beginPath();
     const pts: [number, number][] = [];
@@ -306,12 +410,10 @@ function makeTerrainTexture(type: TerrainType, seed = 7): THREE.CanvasTexture {
     ctx.clip();
     drawWater(0, 0, N, N);
     ctx.restore();
-    // beach line
     ctx.strokeStyle = "#e5d9a4"; ctx.lineWidth = 3;
     ctx.beginPath();
     for (let i = 0; i < pts.length; i++) { const [cx, cy] = toC(pts[i][0], pts[i][1]); i ? ctx.lineTo(cx, cy) : ctx.moveTo(cx, cy); }
     ctx.stroke();
-    // a second bay in the north-east for variety
     ctx.fillStyle = "#237f86";
     ctx.beginPath();
     const [bx, by] = toC(16000, 17000);
@@ -434,7 +536,6 @@ function Airport({ elevM }: { elevM: number }) {
         <boxGeometry args={[16, 8, 16]} />
         <meshLambertMaterial color="#2b3d55" />
       </mesh>
-      {/* approach lights */}
       {Array.from({ length: 10 }, (_, i) => (
         <mesh key={"al" + i} position={[0, elevM + 1, 60 + i * 60]}>
           <boxGeometry args={[40, 1, 1.5]} />
@@ -445,7 +546,7 @@ function Airport({ elevM }: { elevM: number }) {
   );
 }
 
-// ---------------- Crash effects ----------------
+// ---------------- Crash & Ground Impact Effects ----------------
 function CrashEffects({ rec, timeRef, model }: { rec: FlightRecording; timeRef: React.MutableRefObject<number>; model: AircraftModel }) {
   const crashT = rec.crashTime;
   const crashFrame = useMemo(() => (crashT !== undefined ? sampleAt(rec, crashT) : null), [rec, crashT]);
@@ -479,10 +580,11 @@ function CrashEffects({ rec, timeRef, model }: { rec: FlightRecording; timeRef: 
     const vx = Math.sin(hdg) * crashFrame.gs * 0.5144, vz = -Math.cos(hdg) * crashFrame.gs * 0.5144;
     g.position.set(px, groundY, pz);
 
-    // fireball
+    // EXPLOSION FIREBALL - Only spawned if hasFireball is TRUE (catastrophic high-energy impact)
     const f = fireRef.current!, f2 = fire2Ref.current!;
+    const shouldFireball = crashFrame.hasFireball ?? (crashFrame.vs < -1800);
     const life = 4.5;
-    if (dtc < life) {
+    if (shouldFireball && dtc < life) {
       const k = dtc / life;
       const s = 6 + 90 * Math.pow(k, 0.45);
       f.visible = true; f.scale.setScalar(s); f.position.set(vx * k * 1.2, s * 0.55, vz * k * 1.2);
@@ -490,9 +592,11 @@ function CrashEffects({ rec, timeRef, model }: { rec: FlightRecording; timeRef: 
       (f.material as THREE.MeshBasicMaterial).color.setHSL(0.07 - 0.06 * k, 1, 0.55 - 0.3 * k);
       f2.visible = true; f2.scale.setScalar(s * 0.6); f2.position.set(vx * k * 0.6 + 10, s * 0.4, vz * k * 0.6 - 8);
       (f2.material as THREE.MeshBasicMaterial).opacity = 0.9 * (1 - k);
-    } else { f.visible = false; f2.visible = false; }
+    } else {
+      f.visible = false; f2.visible = false;
+    }
 
-    // smoke (loop, continuous)
+    // Ground Smoke & Dust
     const sm = smokeRef.current!;
     for (let i = 0; i < SM; i++) {
       const p = rnd.smoke[i];
@@ -510,7 +614,7 @@ function CrashEffects({ rec, timeRef, model }: { rec: FlightRecording; timeRef: 
     sm.instanceMatrix.needsUpdate = true;
     (sm.material as THREE.MeshLambertMaterial).opacity = Math.min(0.75, 0.2 + dtc * 0.3);
 
-    // debris (ballistic)
+    // Ballistic Debris Field
     const db = debrisRef.current!;
     for (let i = 0; i < DB; i++) {
       const p = rnd.debris[i];
@@ -531,16 +635,16 @@ function CrashEffects({ rec, timeRef, model }: { rec: FlightRecording; timeRef: 
     }
     db.instanceMatrix.needsUpdate = true;
 
-    // scorch
+    // Ground Scorch Mark
     const sc = scorchRef.current!;
     const scs = Math.min(1, dtc / 1.5);
     sc.scale.set(1 + scs * 2.5, 1 + scs * 1.4, 1);
     sc.rotation.z = -hdg;
     sc.position.set(vx * 0.8, 0.4, vz * 0.8);
 
-    // wreckage
+    // Wreckage Structure
     const w = wreckRef.current!;
-    w.visible = dtc > 0.4;
+    w.visible = dtc > 0.4 && shouldFireball;
     w.rotation.y = -hdg + 0.3;
     w.position.set(vx * 1.1, 0, vz * 1.1);
   });
@@ -591,34 +695,66 @@ function CrashEffects({ rec, timeRef, model }: { rec: FlightRecording; timeRef: 
   );
 }
 
-// Separated parts (fin / engines / wings) falling ballistically after structural failure
+// ---------------- Piece-by-Piece Separated Parts ----------------
 function SeparatedParts({ rec, timeRef, model }: { rec: FlightRecording; timeRef: React.MutableRefObject<number>; model: AircraftModel }) {
   const finRef = useRef<THREE.Group>(null);
   const engRefs = useRef<THREE.Group[]>([]);
-  const wingRef = useRef<THREE.Group>(null);
+  const wingLRef = useRef<THREE.Group>(null);
+  const wingRRef = useRef<THREE.Group>(null);
+  const hStabLRef = useRef<THREE.Group>(null);
+  const hStabRRef = useRef<THREE.Group>(null);
+  const noseRef = useRef<THREE.Group>(null);
 
+  // Dynamic piece-by-piece detachment detection
   const finStart = useMemo(() => {
     const ev = rec.events.find((e) => e.text.includes("VERTICAL STABILIZER") || e.text.includes("BREAKUP"));
     if (ev) return { t: ev.t, frame: sampleAt(rec, ev.t) };
-    const firstDetached = rec.frames.find((f) => !f.tailIntact);
-    if (firstDetached) return { t: firstDetached.t, frame: firstDetached };
-    return null;
+    const first = rec.frames.find((f) => !f.tailIntact);
+    return first ? { t: first.t, frame: first } : null;
   }, [rec]);
 
-  const engStart = useMemo(() => {
-    const ev = rec.events.find((e) => e.text.includes("ENGINE SEPARATION") || e.text.includes("BREAKUP"));
+  const engStarts = useMemo(() => {
+    return Array.from({ length: model.engines }, (_, i) => {
+      const ev = rec.events.find((e) => e.text.includes(`ENGINE ${i + 1} SEPARATION`) || e.text.includes("ENGINES SHEARED") || e.text.includes("BREAKUP"));
+      if (ev) return { t: ev.t, frame: sampleAt(rec, ev.t) };
+      const first = rec.frames.find((f) => f.engineDetached?.[i]);
+      return first ? { t: first.t, frame: first } : null;
+    });
+  }, [rec, model.engines]);
+
+  const wingLStart = useMemo(() => {
+    const ev = rec.events.find((e) => e.text.includes("LEFT WING") || e.text.includes("BREAKUP"));
     if (ev) return { t: ev.t, frame: sampleAt(rec, ev.t) };
-    const firstDetached = rec.frames.find((f) => f.engineDetached?.some(Boolean));
-    if (firstDetached) return { t: firstDetached.t, frame: firstDetached };
-    return null;
+    const first = rec.frames.find((f) => f.leftWingIntact === false);
+    return first ? { t: first.t, frame: first } : null;
   }, [rec]);
 
-  const wingStart = useMemo(() => {
-    const ev = rec.events.find((e) => e.text.includes("WING") || e.text.includes("BREAKUP"));
-    if (ev) return { t: ev.t, frame: sampleAt(rec, ev.t), isLeft: ev.text.includes("LEFT") };
-    const firstDetached = rec.frames.find((f) => f.leftWingIntact === false || f.rightWingIntact === false);
-    if (firstDetached) return { t: firstDetached.t, frame: firstDetached, isLeft: firstDetached.leftWingIntact === false };
-    return null;
+  const wingRStart = useMemo(() => {
+    const ev = rec.events.find((e) => e.text.includes("RIGHT WING") || e.text.includes("BREAKUP"));
+    if (ev) return { t: ev.t, frame: sampleAt(rec, ev.t) };
+    const first = rec.frames.find((f) => f.rightWingIntact === false);
+    return first ? { t: first.t, frame: first } : null;
+  }, [rec]);
+
+  const hStabLStart = useMemo(() => {
+    const ev = rec.events.find((e) => e.text.includes("HORIZONTAL STABILIZER") || e.text.includes("BREAKUP"));
+    if (ev) return { t: ev.t, frame: sampleAt(rec, ev.t) };
+    const first = rec.frames.find((f) => f.leftHStabIntact === false);
+    return first ? { t: first.t, frame: first } : null;
+  }, [rec]);
+
+  const hStabRStart = useMemo(() => {
+    const ev = rec.events.find((e) => e.text.includes("HORIZONTAL STABILIZER") || e.text.includes("BREAKUP"));
+    if (ev) return { t: ev.t, frame: sampleAt(rec, ev.t) };
+    const first = rec.frames.find((f) => f.rightHStabIntact === false);
+    return first ? { t: first.t, frame: first } : null;
+  }, [rec]);
+
+  const noseStart = useMemo(() => {
+    const ev = rec.events.find((e) => e.text.includes("RADOME") || e.text.includes("BREAKUP"));
+    if (ev) return { t: ev.t, frame: sampleAt(rec, ev.t) };
+    const first = rec.frames.find((f) => f.noseIntact === false);
+    return first ? { t: first.t, frame: first } : null;
   }, [rec]);
 
   const parts = useMemo(() => buildAircraft(model), [model]);
@@ -639,6 +775,8 @@ function SeparatedParts({ rec, timeRef, model }: { rec: FlightRecording; timeRef
 
   useFrame(() => {
     const t = timeRef.current;
+
+    // 1. Fin Ballistics
     if (finRef.current && finStart) {
       const dtc = t - finStart.t;
       finRef.current.visible = dtc > 0;
@@ -649,31 +787,85 @@ function SeparatedParts({ rec, timeRef, model }: { rec: FlightRecording; timeRef
         finRef.current.rotation.set(spin * 2.1, -finStart.frame.hdg * D2R + spin * 0.8, b.landed ? 1.4 : spin * 1.5);
       }
     }
+
+    // 2. Engines Ballistics
     engRefs.current.forEach((g, i) => {
-      if (!g || !engStart) return;
-      const dtc = t - engStart.t;
+      const eStart = engStarts[i];
+      if (!g || !eStart) return;
+      const dtc = t - eStart.t;
       g.visible = dtc > 0;
       if (dtc > 0) {
-        const b = ballistic(engStart.frame, dtc, (i % 2 ? 1 : -1) * (12 + i * 6), (i - 1) * 8, 0.05);
+        const b = ballistic(eStart.frame, dtc, (i % 2 ? 1 : -1) * (14 + i * 5), (i - 1) * 8, 0.06);
         g.position.set(b.x, b.y, b.z);
-        g.rotation.set(dtc * 1.3 + i, -engStart.frame.hdg * D2R, dtc * 0.9);
+        g.rotation.set(dtc * 1.4 + i, -eStart.frame.hdg * D2R, dtc * 1.1);
       }
     });
-    if (wingRef.current && wingStart) {
-      const dtc = t - wingStart.t;
-      wingRef.current.visible = dtc > 0;
+
+    // 3. Left Wing Ballistics
+    if (wingLRef.current && wingLStart) {
+      const dtc = t - wingLStart.t;
+      wingLRef.current.visible = dtc > 0;
       if (dtc > 0) {
-        const b = ballistic(wingStart.frame, dtc, wingStart.isLeft ? -15 : 15, 0, 0.09);
-        wingRef.current.position.set(b.x, b.y, b.z);
-        const spin = b.landed ? 0 : dtc * 3.5;
-        wingRef.current.rotation.set(spin * 1.8, -wingStart.frame.hdg * D2R, spin);
+        const b = ballistic(wingLStart.frame, dtc, -16, 0, 0.08);
+        wingLRef.current.position.set(b.x, b.y, b.z);
+        const spin = b.landed ? 0 : dtc * 3.2;
+        wingLRef.current.rotation.set(spin * 1.5, -wingLStart.frame.hdg * D2R, spin);
+      }
+    }
+
+    // 4. Right Wing Ballistics
+    if (wingRRef.current && wingRStart) {
+      const dtc = t - wingRStart.t;
+      wingRRef.current.visible = dtc > 0;
+      if (dtc > 0) {
+        const b = ballistic(wingRStart.frame, dtc, 16, 0, 0.08);
+        wingRRef.current.position.set(b.x, b.y, b.z);
+        const spin = b.landed ? 0 : dtc * 3.2;
+        wingRRef.current.rotation.set(spin * 1.5, -wingRStart.frame.hdg * D2R, -spin);
+      }
+    }
+
+    // 5. Left Horizontal Stabilizer
+    if (hStabLRef.current && hStabLStart) {
+      const dtc = t - hStabLStart.t;
+      hStabLRef.current.visible = dtc > 0;
+      if (dtc > 0) {
+        const b = ballistic(hStabLStart.frame, dtc, -8, 6, 0.15);
+        hStabLRef.current.position.set(b.x, b.y, b.z);
+        hStabLRef.current.rotation.set(dtc * 3.0, -hStabLStart.frame.hdg * D2R, dtc * 2.5);
+      }
+    }
+
+    // 6. Right Horizontal Stabilizer
+    if (hStabRRef.current && hStabRStart) {
+      const dtc = t - hStabRStart.t;
+      hStabRRef.current.visible = dtc > 0;
+      if (dtc > 0) {
+        const b = ballistic(hStabRStart.frame, dtc, 8, 6, 0.15);
+        hStabRRef.current.position.set(b.x, b.y, b.z);
+        hStabRRef.current.rotation.set(dtc * 3.0, -hStabRStart.frame.hdg * D2R, -dtc * 2.5);
+      }
+    }
+
+    // 7. Nose Radome Ballistics
+    if (noseRef.current && noseStart) {
+      const dtc = t - noseStart.t;
+      noseRef.current.visible = dtc > 0;
+      if (dtc > 0) {
+        const b = ballistic(noseStart.frame, dtc, 0, -10, 0.18);
+        noseRef.current.position.set(b.x, b.y, b.z);
+        noseRef.current.rotation.set(dtc * 2.5, -noseStart.frame.hdg * D2R, dtc * 2.0);
       }
     }
   });
 
   const finClone = useMemo(() => parts.fin.clone(), [parts]);
   const engClones = useMemo(() => parts.engines.map((e) => { const c = e.clone(); c.position.set(0, 0, 0); return c; }), [parts]);
-  const wingClone = useMemo(() => (parts.wingL ? parts.wingL.clone() : null), [parts]);
+  const wingLClone = useMemo(() => parts.wingL.clone(), [parts]);
+  const wingRClone = useMemo(() => parts.wingR.clone(), [parts]);
+  const hStabLClone = useMemo(() => parts.hStabL.clone(), [parts]);
+  const hStabRClone = useMemo(() => parts.hStabR.clone(), [parts]);
+  const noseClone = useMemo(() => parts.noseGroup.clone(), [parts]);
 
   return (
     <group>
@@ -682,21 +874,41 @@ function SeparatedParts({ rec, timeRef, model }: { rec: FlightRecording; timeRef
           <primitive object={finClone} position={[0, 0, 0]} />
         </group>
       )}
-      {engStart && engClones.map((e, i) => (
+      {engClones.map((e, i) => (
         <group key={i} ref={(el) => { if (el) engRefs.current[i] = el; }} visible={false}>
           <primitive object={e} />
         </group>
       ))}
-      {wingStart && wingClone && (
-        <group ref={wingRef} visible={false}>
-          <primitive object={wingClone} />
+      {wingLStart && (
+        <group ref={wingLRef} visible={false}>
+          <primitive object={wingLClone} />
+        </group>
+      )}
+      {wingRStart && (
+        <group ref={wingRRef} visible={false}>
+          <primitive object={wingRClone} />
+        </group>
+      )}
+      {hStabLStart && (
+        <group ref={hStabLRef} visible={false}>
+          <primitive object={hStabLClone} />
+        </group>
+      )}
+      {hStabRStart && (
+        <group ref={hStabRRef} visible={false}>
+          <primitive object={hStabRClone} />
+        </group>
+      )}
+      {noseStart && (
+        <group ref={noseRef} visible={false}>
+          <primitive object={noseClone} />
         </group>
       )}
     </group>
   );
 }
 
-// ---------------- Aircraft + camera ----------------
+// ---------------- Aircraft + camera + Live Ground Friction Sparks & Water Spray ----------------
 function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
   rec: FlightRecording; timeRef: React.MutableRefObject<number>; model: AircraftModel; view: ViewMode;
   onCamInfo?: (dist: number) => void;
@@ -707,17 +919,27 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
   const camTarget = useRef(new THREE.Vector3());
   const init = useRef(false);
   const smokeTrail = useRef<THREE.InstancedMesh>(null);
+  const sparksTrail = useRef<THREE.InstancedMesh>(null);
+  const waterSprayTrail = useRef<THREE.InstancedMesh>(null);
+  const scrapeTrail = useRef<{ x: number; y: number; z: number }[]>([]);
   const trailPts = useRef<{ x: number; y: number; z: number; t: number }[]>([]);
   const dummy = useMemo(() => new THREE.Object3D(), []);
   const TR = 80;
+  const SP = 50;
+  const WS = 60;
   const lastT = useRef(-1);
+
   const towerPos = useMemo(() => {
     const f = rec.crashTime !== undefined ? sampleAt(rec, rec.crashTime) : rec.frames[Math.floor(rec.frames.length * 0.8)];
     const hdg = f.hdg * D2R;
     return new THREE.Vector3(f.x + Math.cos(hdg) * 900 + 300, rec.terrainElevation * FT2M + 45, -f.y + Math.sin(hdg) * 900 - 200);
   }, [rec]);
 
-  useEffect(() => { init.current = false; trailPts.current = []; }, [rec, view]);
+  useEffect(() => {
+    init.current = false;
+    trailPts.current = [];
+    scrapeTrail.current = [];
+  }, [rec, view]);
 
   useFrame(({ clock }) => {
     const t = timeRef.current;
@@ -726,20 +948,87 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     const y = f.alt * FT2M;
     const groundY = rec.terrainElevation * FT2M;
     const r = parts.L * 0.052;
+
+    // Accurate ground height and gear collapse tilt
+    const hasWorkingGear = f.gear && ((f.gearIntact?.left ?? true) || (f.gearIntact?.right ?? true));
     const gearH = r * 2.0;
     const bellyH = r * 0.95;
-    const onGroundY = groundY + (f.gear ? gearH : bellyH);
+    const onGroundY = groundY + (hasWorkingGear ? gearH : bellyH);
 
-    g.position.set(f.x, Math.max(y, (f.onGround || f.crashed) ? onGroundY : groundY + bellyH), -f.y);
-    g.rotation.set(f.pitch * D2R, -f.hdg * D2R, -f.roll * D2R, "YXZ");
-    g.visible = !(f.crashed && t - (rec.crashTime ?? 0) > 0.15);
+    let posY = Math.max(y, (f.onGround || f.crashed) ? onGroundY : groundY + bellyH);
 
-    parts.fin.visible = f.tailIntact;
+    // Realistic Water Bobbing when ditched on ocean
+    if (f.floatingOnWater && f.onGround) {
+      posY += Math.sin(clock.elapsedTime * 2.2) * 0.22;
+    }
+    g.position.set(f.x, posY, -f.y);
+
+    // Roll tilt if a gear collapsed during hard landing
+    let rollTilt = 0;
+    if (f.onGround) {
+      if (f.gearIntact?.left === false && (f.gearIntact?.right ?? true)) rollTilt = -7 * D2R;
+      else if (f.gearIntact?.right === false && (f.gearIntact?.left ?? true)) rollTilt = 7 * D2R;
+    }
+
+    let pitchRest = 0;
+    if (f.onGround && f.gearIntact?.nose === false) {
+      pitchRest = -3 * D2R;
+    }
+
+    g.rotation.set(f.pitch * D2R + pitchRest, -f.hdg * D2R, -f.roll * D2R + rollTilt, "YXZ");
+    if (f.floatingOnWater && f.onGround) {
+      g.rotation.z += Math.sin(clock.elapsedTime * 1.8) * 0.02;
+      g.rotation.x += Math.cos(clock.elapsedTime * 1.4) * 0.015;
+    }
+
+    g.visible = !(f.crashed && t - (rec.crashTime ?? 0) > 0.15 && (f.hasFireball ?? true));
+
+    // Piece-by-piece structural visibility
+    parts.noseGroup.visible = f.noseIntact !== false;
+    parts.fin.visible = f.tailIntact !== false;
+    parts.rudder.visible = f.tailIntact !== false && (f.rudderIntact !== false);
+    parts.wingL.visible = f.leftWingIntact !== false;
+    parts.wingR.visible = f.rightWingIntact !== false;
+    parts.ailL.visible = f.leftWingIntact !== false;
+    parts.ailR.visible = f.rightWingIntact !== false;
+    parts.flapL.visible = f.leftWingIntact !== false;
+    parts.flapR.visible = f.rightWingIntact !== false;
+    parts.hStabL.visible = f.leftHStabIntact !== false;
+    parts.hStabR.visible = f.rightHStabIntact !== false;
+    parts.elevL.visible = f.leftHStabIntact !== false;
+    parts.elevR.visible = f.rightHStabIntact !== false;
+
+    // Visual Aftermath: Scraped belly discoloration
+    if (f.scrapedBelly) {
+      (parts.fus.material as THREE.MeshLambertMaterial).color.set("#2c2c30");
+    }
+
+    // Individual landing gears with realistic collapse posture
+    parts.gearNose.visible = f.gear && (f.gearIntact?.nose !== false);
+    parts.gearLeft.visible = f.gear && (f.gearIntact?.left !== false);
+    parts.gearRight.visible = f.gear && (f.gearIntact?.right !== false);
+
+    if (f.gearIntact?.left === false) {
+      parts.gearLeft.visible = true;
+      parts.gearLeft.rotation.z = -0.6;
+      parts.gearLeft.position.y = -r * 0.7;
+    }
+    if (f.gearIntact?.right === false) {
+      parts.gearRight.visible = true;
+      parts.gearRight.rotation.z = 0.6;
+      parts.gearRight.position.y = -r * 0.7;
+    }
+    if (f.gearIntact?.nose === false) {
+      parts.gearNose.visible = true;
+      parts.gearNose.rotation.x = -0.7;
+      parts.gearNose.position.y = -r * 0.7;
+    }
+
+    // Control surfaces deflection
     parts.rudder.rotation.y = f.rudder * D2R;
     parts.elevL.rotation.x = -f.elev * D2R * 0.8; parts.elevR.rotation.x = -f.elev * D2R * 0.8;
     parts.ailR.rotation.x = -f.ail * D2R; parts.ailL.rotation.x = f.ail * D2R;
     parts.flapL.rotation.x = f.flaps * D2R * 0.9; parts.flapR.rotation.x = f.flaps * D2R * 0.9;
-    parts.gear.visible = f.gear;
 
     // Spoilers deployment
     parts.spoilers.forEach((sp) => {
@@ -751,14 +1040,7 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
       sp.rotation.z += ((f.n1[i] ?? 20) * 0.08);
     });
 
-    // Wings intactness
-    if (parts.wingL) parts.wingL.visible = f.leftWingIntact !== false;
-    if (parts.wingR) parts.wingR.visible = f.rightWingIntact !== false;
-    if (parts.ailL) parts.ailL.visible = f.leftWingIntact !== false;
-    if (parts.ailR) parts.ailR.visible = f.rightWingIntact !== false;
-    if (parts.flapL) parts.flapL.visible = f.leftWingIntact !== false;
-    if (parts.flapR) parts.flapR.visible = f.rightWingIntact !== false;
-
+    // Individual engines visibility & flame
     const engLost = f.engineFail.every(Boolean) && !f.tailIntact;
     const burnIdx = Math.max(0, f.engineFail.findIndex(Boolean));
     parts.engines.forEach((e, i) => {
@@ -770,7 +1052,62 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
       if (burning) { const s = 0.7 + 0.5 * Math.abs(Math.sin(clock.elapsedTime * 23 + i)); fl.scale.set(s, 1 + s * 0.6, s); }
     });
 
-    // smoke trail from fire
+    // Ground Friction Sparks (Belly slide / gear collapse - NO explosion!)
+    const spMesh = sparksTrail.current;
+    if (spMesh) {
+      const sparking = (f.hasSparks || (f.onGround && !hasWorkingGear && f.gs > 5));
+      for (let i = 0; i < SP; i++) {
+        if (!sparking) {
+          dummy.scale.setScalar(0.0001);
+          dummy.position.set(0, -1000, 0);
+        } else {
+          const hdg = f.hdg * D2R;
+          const aftX = -Math.sin(hdg) * (i * 0.4 + (Math.random() - 0.5) * 4);
+          const aftZ = Math.cos(hdg) * (i * 0.4 + (Math.random() - 0.5) * 4);
+          const lateral = (Math.random() - 0.5) * 3.5;
+          dummy.position.set(f.x + aftX + lateral, groundY + 0.2 + Math.random() * 0.8, -f.y + aftZ);
+          dummy.scale.setScalar(0.2 + Math.random() * 0.6);
+        }
+        dummy.updateMatrix();
+        spMesh.setMatrixAt(i, dummy.matrix);
+      }
+      spMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // Water Spray Plumes for Emergency Water Ditching
+    const wsMesh = waterSprayTrail.current;
+    if (wsMesh) {
+      const spraying = (f.hasWaterSpray || (f.onGround && f.floatingOnWater && f.gs > 4));
+      for (let i = 0; i < WS; i++) {
+        if (!spraying) {
+          dummy.scale.setScalar(0.0001);
+          dummy.position.set(0, -1000, 0);
+        } else {
+          const hdg = f.hdg * D2R;
+          const sgn = i % 2 === 0 ? 1 : -1;
+          const lateral = sgn * (4 + (i / WS) * 16 + (Math.random() - 0.5) * 3);
+          const aft = -(i / WS) * 22;
+          const sprayX = f.x + Math.cos(hdg) * lateral - Math.sin(hdg) * aft;
+          const sprayZ = -f.y + Math.sin(hdg) * lateral + Math.cos(hdg) * aft;
+          const sprayY = groundY + 0.5 + Math.random() * 3.5 * Math.min(1, f.gs / 60);
+          dummy.position.set(sprayX, sprayY, sprayZ);
+          dummy.scale.setScalar(1.2 + (i / WS) * 3.5);
+        }
+        dummy.updateMatrix();
+        wsMesh.setMatrixAt(i, dummy.matrix);
+      }
+      wsMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // Record runway scrape aftermath points
+    if (f.onGround && (f.hasSparks || f.scrapedBelly || !hasWorkingGear) && f.gs > 2) {
+      if (scrapeTrail.current.length === 0 || Math.hypot(scrapeTrail.current[scrapeTrail.current.length - 1].x - f.x, scrapeTrail.current[scrapeTrail.current.length - 1].z - (-f.y)) > 4) {
+        scrapeTrail.current.push({ x: f.x, y: groundY + 0.05, z: -f.y });
+        if (scrapeTrail.current.length > 250) scrapeTrail.current.shift();
+      }
+    }
+
+    // Engine Fire Smoke Trail
     const sm = smokeTrail.current;
     if (sm) {
       const burning = f.fire && !f.crashed;
@@ -796,7 +1133,7 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
       sm.instanceMatrix.needsUpdate = true;
     }
 
-    // ---- camera ----
+    // Camera view setup
     const hdg = f.hdg * D2R;
     const fwd = new THREE.Vector3(Math.sin(hdg), 0, -Math.cos(hdg));
     const right = new THREE.Vector3(Math.cos(hdg), 0, Math.sin(hdg));
@@ -813,14 +1150,13 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     } else if (view === "TOWER") {
       desired = towerPos.clone();
     } else {
-      // cockpit
+      // Cockpit
       const q = new THREE.Quaternion().setFromEuler(g.rotation);
-      const nose = new THREE.Vector3(0, Ls * 0.052 * 0.6, -Ls * 0.42).applyQuaternion(q);
-      desired = acPos.clone().add(nose);
+      const nosePos = new THREE.Vector3(0, Ls * 0.052 * 0.6, -Ls * 0.42).applyQuaternion(q);
+      desired = acPos.clone().add(nosePos);
       const look = new THREE.Vector3(0, 0, -1000).applyQuaternion(q);
       target = desired.clone().add(look);
     }
-    // keep camera above ground
     desired.y = Math.max(desired.y, groundY + 3);
 
     if (!init.current) { camPos.current.copy(desired); camTarget.current.copy(target); init.current = true; }
@@ -828,7 +1164,7 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     camPos.current.lerp(desired, k);
     camTarget.current.lerp(target, view === "COCKPIT" ? 1 : 0.25);
 
-    // shake
+    // Dynamic Camera Shake
     if (rec.crashTime !== undefined) {
       const dtc = t - rec.crashTime;
       if (dtc > 0 && dtc < 1.6 && view !== "TOWER") {
@@ -850,13 +1186,30 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     onCamInfo?.(dist);
   });
 
+  const scrapePoints = scrapeTrail.current.map((p) => [p.x, p.y, p.z] as [number, number, number]);
+
   return (
     <>
       <primitive object={parts.group} />
+      {/* Engine Fire Smoke Trail */}
       <instancedMesh ref={smokeTrail} args={[undefined, undefined, TR]}>
         <sphereGeometry args={[1, 6, 5]} />
         <meshLambertMaterial color="#333" transparent opacity={0.55} depthWrite={false} />
       </instancedMesh>
+      {/* Ground Friction Sparks for Belly Slide / Gear Collapse */}
+      <instancedMesh ref={sparksTrail} args={[undefined, undefined, SP]}>
+        <sphereGeometry args={[0.3, 6, 6]} />
+        <meshBasicMaterial color="#ffea55" transparent opacity={0.9} depthWrite={false} />
+      </instancedMesh>
+      {/* Water Spray Plumes for Water Ditching */}
+      <instancedMesh ref={waterSprayTrail} args={[undefined, undefined, WS]}>
+        <sphereGeometry args={[1.5, 6, 6]} />
+        <meshLambertMaterial color="#d8efff" transparent opacity={0.65} depthWrite={false} />
+      </instancedMesh>
+      {/* Persistent Runway Scrape / Skid Marks */}
+      {scrapePoints.length > 1 && (
+        <Line points={scrapePoints} color="#18191c" lineWidth={3.5} />
+      )}
     </>
   );
 }

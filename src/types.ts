@@ -1,3 +1,14 @@
+export type LandingType =
+  | "SMOOTH"
+  | "NORMAL"
+  | "FIRM"
+  | "HARD"
+  | "BELLY_SLIDE"
+  | "WATER_DITCHING"
+  | "CRASH_LANDING"
+  | "MOUNTAIN_COLLISION"
+  | "CATASTROPHIC_IMPACT";
+
 // ---- Flight Data Recorder frame (one sample) ----
 export interface FDRFrame {
   t: number;        // seconds from start
@@ -38,16 +49,30 @@ export interface FDRFrame {
   stickShaker: boolean;
   gpws: string;     // "", "PULL UP", "SINK RATE", "TERRAIN"
   masterWarning: boolean;
-  // structural
+  // structural - multi-element piece-by-piece fracture
   tailIntact: boolean;
+  rudderIntact?: boolean;
   leftWingIntact?: boolean;
   rightWingIntact?: boolean;
+  leftHStabIntact?: boolean;
+  rightHStabIntact?: boolean;
+  noseIntact?: boolean;
+  cockpitIntact?: boolean;
+  fuselageIntact?: boolean;
+  gearIntact?: { nose: boolean; left: boolean; right: boolean };
   engineFail: boolean[];
   engineDetached?: boolean[];
+  // visual damage aftermath & environment
+  scrapedBelly?: boolean;
+  scrapedEngines?: boolean[];
+  floatingOnWater?: boolean;
+  hasWaterSpray?: boolean;
   fire: boolean;
+  hasFireball?: boolean;
+  hasSparks?: boolean;
   onGround: boolean;
   crashed: boolean;
-  landingQuality?: "SMOOTH" | "NORMAL" | "FIRM" | "HARD" | "BELLY" | "CRASH";
+  landingQuality?: LandingType;
   event?: string;
 }
 
