@@ -40,10 +40,14 @@ export interface FDRFrame {
   masterWarning: boolean;
   // structural
   tailIntact: boolean;
+  leftWingIntact?: boolean;
+  rightWingIntact?: boolean;
   engineFail: boolean[];
+  engineDetached?: boolean[];
   fire: boolean;
   onGround: boolean;
   crashed: boolean;
+  landingQuality?: "SMOOTH" | "NORMAL" | "FIRM" | "HARD" | "BELLY" | "CRASH";
   event?: string;
 }
 

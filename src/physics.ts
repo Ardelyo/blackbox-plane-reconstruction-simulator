@@ -4,6 +4,7 @@ import type {
   FDRFrame,
   FlightJSON,
   FlightRecording,
+  ScriptInitial,
   ScriptSegment,
 } from "./types";
 
@@ -16,7 +17,7 @@ const angDiff = (a: number, b: number) => {
   return d;
 };
 
-interface SimState {
+export interface SimState {
   // NED position (m)
   n: number; e: number; d: number;
   // NED velocity (m/s)
@@ -31,10 +32,14 @@ interface SimState {
   n1: number[];
   failed: boolean[];
   tailIntact: boolean;
+  leftWingIntact: boolean;
+  rightWingIntact: boolean;
   enginesAttached: boolean;
+  engineDetached: boolean[];
   fire: boolean;
   onGround: boolean;
   crashed: boolean;
+  landingQuality?: "SMOOTH" | "NORMAL" | "FIRM" | "HARD" | "BELLY" | "CRASH";
   ap: boolean;
   at: boolean;
   apAlt: number; apHdg: number; apIas: number; apVs: number | null;
@@ -42,9 +47,10 @@ interface SimState {
   alphaTrim: number;
   thrTrim: number;
   stallShake: number;
+  groundSpeedAtTouch: number;
 }
 
-interface Command {
+export interface Command {
   column: number; wheel: number; pedal: number; throttle: number;
   flaps: number; gear: boolean; spoilers: number; ap: boolean;
   pedalOsc?: { amp: number; period: number; t0: number };
@@ -60,7 +66,6 @@ function bodyFromNed(vn: number, ve: number, vd: number, phi: number, theta: num
   const cp = Math.cos(phi), sp = Math.sin(phi);
   const ct = Math.cos(theta), st = Math.sin(theta);
   const cy = Math.cos(psi), sy = Math.sin(psi);
-  // R^T * v
   const u = ct * cy * vn + ct * sy * ve - st * vd;
   const v = (sp * st * cy - cp * sy) * vn + (sp * st * sy + cp * cy) * ve + sp * ct * vd;
   const w = (cp * st * cy + sp * sy) * vn + (cp * st * sy - sp * cy) * ve + cp * ct * vd;
@@ -77,6 +82,381 @@ function nedFromBody(x: number, y: number, z: number, phi: number, theta: number
   return { n, e, d };
 }
 
+export function createInitialSimState(ac: AircraftModel, init: ScriptInitial, terrainElevFt = 0): SimState {
+  const V0 = init.ias * KT2MS;
+  const rho0 = airDensity(init.alt * FT2M);
+  const qbar0 = 0.5 * rho0 * V0 * V0;
+  const flaps0 = init.flaps ?? 0;
+  const clNeeded = (ac.mass * G) / (qbar0 * ac.wingArea);
+  const FLAP_CL = 0.03;
+  const alphaTrim = (clNeeded - ac.cl0 - flaps0 * FLAP_CL) / ac.clAlpha;
+  const cdTrim = ac.cd0 + ac.k * clNeeded * clNeeded + flaps0 * 0.0015 + ((init.gear ?? false) ? 0.02 : 0);
+  const dragTrim = cdTrim * qbar0 * ac.wingArea;
+  const thrTrim = clamp(Math.sqrt(dragTrim / (ac.engines * ac.maxThrust * (rho0 / 1.225))), 0.05, 1);
+
+  const psi0 = init.hdg * D2R;
+  const theta0 = (init.pitch ?? alphaTrim * R2D) * D2R;
+  const gamma0 = theta0 - alphaTrim;
+
+  return {
+    n: init.y ?? 0, e: init.x ?? 0, d: -init.alt * FT2M,
+    vn: V0 * Math.cos(gamma0) * Math.cos(psi0), ve: V0 * Math.cos(gamma0) * Math.sin(psi0), vd: -V0 * Math.sin(gamma0),
+    phi: (init.roll ?? 0) * D2R, theta: theta0, psi: psi0,
+    p: 0, q: 0, r: 0,
+    elev: 0, ail: 0, rud: 0, flaps: flaps0, spoilers: 0,
+    gear: init.gear ?? false,
+    n1: Array(ac.engines).fill(20 + 80 * thrTrim),
+    failed: Array(ac.engines).fill(false),
+    tailIntact: true,
+    leftWingIntact: true,
+    rightWingIntact: true,
+    enginesAttached: true,
+    engineDetached: Array(ac.engines).fill(false),
+    fire: false,
+    onGround: false,
+    crashed: false,
+    ap: init.ap ?? true,
+    at: init.ap ?? true,
+    apAlt: init.alt,
+    apHdg: init.hdg,
+    apIas: init.ias,
+    apVs: null,
+    apInt: 0,
+    thrInt: 0,
+    alphaTrim,
+    thrTrim,
+    stallShake: 0,
+    groundSpeedAtTouch: 0,
+  };
+}
+
+export function stepSim(
+  st: SimState,
+  cmd: Command,
+  ac: AircraftModel,
+  groundM: number,
+  dt: number,
+  t: number,
+  addEvent: (t: number, text: string, severity?: "info" | "caution" | "warning") => void,
+): { frame: FDRFrame; stopped: boolean } {
+  const altM = -st.d;
+  const rho = airDensity(altM);
+  const { u, v, w } = bodyFromNed(st.vn, st.ve, st.vd, st.phi, st.theta, st.psi);
+  const V = Math.max(1, Math.hypot(u, v, w));
+  const alpha = Math.atan2(w, Math.max(1, u));
+  const beta = Math.asin(clamp(v / V, -1, 1));
+  const qbar = 0.5 * rho * V * V;
+  const iasKt = V * Math.sqrt(rho / 1.225) * MS2KT;
+  const qratio = clamp(qbar / 10000, 0.02, 3);
+
+  // ---------- Pilot / Control inputs ----------
+  let column = cmd.column, wheel = cmd.wheel, pedal = cmd.pedal;
+  if (cmd.pedalOsc) pedal += cmd.pedalOsc.amp * Math.tanh(3 * Math.sin((2 * Math.PI * (t - cmd.pedalOsc.t0)) / cmd.pedalOsc.period));
+  if (cmd.wheelOsc) wheel += cmd.wheelOsc.amp * Math.sin((2 * Math.PI * (t - cmd.wheelOsc.t0)) / cmd.wheelOsc.period);
+  if (cmd.columnOsc) column += cmd.columnOsc.amp * Math.sin((2 * Math.PI * (t - cmd.columnOsc.t0)) / cmd.columnOsc.period);
+  column = clamp(column, -1, 1); wheel = clamp(wheel, -1, 1); pedal = clamp(pedal, -1, 1);
+
+  let elevCmd = 0, ailCmd = 0, rudCmd = 0, thrCmd = cmd.throttle;
+  const pitchDeg = st.theta * R2D, rollDeg = st.phi * R2D, hdgDeg = wrap360(st.psi * R2D);
+  const vzUp = -st.vd;
+
+  let vzCmdAT = 0;
+  if (st.ap && !st.onGround) {
+    const altErr = st.apAlt - altM * M2FT;
+    let vzCmd = clamp(altErr * 0.08, -8, 8);
+    if (st.apVs !== null) vzCmd = clamp((st.apVs * FT2M) / 60, -20, 20);
+    vzCmdAT = vzCmd;
+    const vzErr = vzCmd - vzUp;
+    st.apInt = clamp(st.apInt + 0.25 * vzErr * dt, -10, 10);
+    const pitchCmd = clamp(st.alphaTrim * R2D + 0.8 * vzErr + st.apInt, -12, 15);
+    elevCmd = clamp(2.5 * (pitchCmd - pitchDeg) - 1.2 * st.q * R2D, -25, 25);
+    const hdgErr = angDiff(st.apHdg, hdgDeg);
+    const bankCmd = clamp(1.5 * hdgErr, -25, 25);
+    ailCmd = clamp(1.2 * (bankCmd - rollDeg) - 0.6 * st.p * R2D, -20, 20);
+  } else {
+    st.apInt = 0;
+    elevCmd = column * 25;
+    ailCmd = wheel * 20;
+    rudCmd = pedal * 30;
+  }
+
+  if (st.at && !st.onGround) {
+    const spdErr = st.apIas - iasKt;
+    st.thrInt = clamp(st.thrInt + 0.003 * spdErr * dt, -0.5, 0.5);
+    thrCmd = clamp(st.thrTrim + 0.012 * spdErr + st.thrInt + 0.03 * vzCmdAT, 0, 1);
+  } else {
+    st.thrInt = 0;
+  }
+
+  // yaw damper / turn coordination
+  if (st.tailIntact) rudCmd += clamp(0.35 * beta * R2D - 0.25 * st.r * R2D, -4, 4);
+
+  // rudder limiter
+  const rudLimit = clamp(30 * Math.pow(135 / Math.max(iasKt, 60), 2), 4, 30);
+  rudCmd = clamp(rudCmd, -rudLimit, rudLimit);
+
+  // actuator rate limits
+  const move = (cur: number, tgt: number, rate: number) => cur + clamp(tgt - cur, -rate * dt, rate * dt);
+  st.elev = move(st.elev, elevCmd, 40);
+  st.ail = move(st.ail, ailCmd, 60);
+  st.rud = st.tailIntact ? move(st.rud, rudCmd, 60) : 0;
+  st.flaps = move(st.flaps, cmd.flaps, 2.5);
+  st.spoilers = move(st.spoilers, cmd.spoilers, 1.8);
+  st.gear = cmd.gear;
+
+  // ---------- Engines ----------
+  let thrust = 0;
+  for (let i = 0; i < ac.engines; i++) {
+    const isDetached = st.engineDetached?.[i] || !st.enginesAttached;
+    if (st.failed[i] || isDetached) {
+      st.n1[i] = move(st.n1[i], isDetached ? 0 : 12, 12);
+    } else {
+      const n1Cmd = 20 + 80 * clamp(thrCmd, 0, 1);
+      const rate = n1Cmd > st.n1[i] ? 8 + 10 * ((st.n1[i] - 20) / 80) : 15;
+      st.n1[i] = move(st.n1[i], n1Cmd, rate);
+      const frac = Math.pow(clamp((st.n1[i] - 20) / 80, 0, 1), 2);
+      thrust += frac * ac.maxThrust * (rho / 1.225);
+    }
+  }
+
+  // asymmetric thrust yaw
+  let thrustYaw = 0;
+  if (ac.engines >= 2) {
+    const arm = ac.span * 0.22;
+    for (let i = 0; i < ac.engines; i++) {
+      const side = ac.engines === 3 ? [-1, 0, 1][i] : (i < ac.engines / 2 ? -1 : 1);
+      const isDetached = st.engineDetached?.[i] || !st.enginesAttached;
+      const frac = st.failed[i] || isDetached ? 0 : Math.pow(clamp((st.n1[i] - 20) / 80, 0, 1), 2);
+      thrustYaw += side * frac * ac.maxThrust * (rho / 1.225) * arm * (ac.engines === 4 && (i === 0 || i === 3) ? 1.8 : 1);
+    }
+  }
+
+  // ---------- Aerodynamics + Ground Effect ----------
+  const alphaDeg = alpha * R2D;
+  const alphaStall = ac.alphaStall - st.flaps * 0.08;
+  const FLAP_CL = 0.03;
+  let cl = ac.cl0 + ac.clAlpha * alpha + st.flaps * FLAP_CL - st.spoilers * 0.25;
+  let stalled = false;
+  if (alphaDeg > alphaStall) {
+    stalled = true;
+    const clMax = ac.cl0 + ac.clAlpha * alphaStall * D2R + st.flaps * FLAP_CL;
+    cl = Math.max(clMax * 0.55, clMax - 0.06 * (alphaDeg - alphaStall));
+  }
+  if (alphaDeg < -10) cl = Math.max(cl, -0.8);
+
+  // Ground Effect calculation (cushions landing flare)
+  const hAGL = Math.max(0.1, altM - groundM);
+  const h_span = clamp(hAGL / ac.span, 0.04, 1.0);
+  if (h_span < 1.0) {
+    cl *= (1 + 0.32 * Math.pow(1 - h_span, 1.2));
+  }
+  const geInduced = h_span < 1.0 ? Math.max(0.42, (16 * h_span * h_span) / (1 + 16 * h_span * h_span)) : 1.0;
+  const cd = ac.cd0 + ac.k * cl * cl * geInduced + st.flaps * 0.0015 + (st.gear ? 0.02 : 0) + st.spoilers * 0.06 + (stalled ? 0.05 : 0) + (st.tailIntact ? 0 : 0.01) + Math.abs(beta) * 0.1;
+
+  // Wing detachment lift penalty
+  let wingLiftFactor = 1.0;
+  if (!st.leftWingIntact) wingLiftFactor -= 0.45;
+  if (!st.rightWingIntact) wingLiftFactor -= 0.45;
+
+  const L = qbar * ac.wingArea * cl * Math.max(0.1, wingLiftFactor);
+  const Dg = qbar * ac.wingArea * cd;
+  const cyb = st.tailIntact ? -1.3 : -0.4;
+  const Y = qbar * ac.wingArea * (cyb * beta + 0.25 * st.rud * D2R);
+
+  // forces in body frame
+  const ca = Math.cos(alpha), sa = Math.sin(alpha);
+  const fx = thrust - Dg * ca + L * sa;
+  const fy = Y;
+  const fz = -Dg * sa - L * ca;
+  const ax = fx / ac.mass, ay = fy / ac.mass, az = fz / ac.mass;
+
+  const nz = -az / G;
+  const ny = ay / G;
+  const nx = ax / G;
+
+  // moments
+  const a0 = st.alphaTrim;
+  const pitchStab = -3.0 * (alpha - a0) * (stalled ? 0.4 : 1) - 1.6 * st.q;
+  const qdot = qratio * (ac.pitchAuthority * st.elev * D2R + pitchStab) + (stalled ? -0.3 : 0) * qratio;
+  const wingDrop = stalled ? 0.6 * Math.sin(t * 2.3) * qratio : 0;
+
+  let wingAsymmetryRoll = 0;
+  if (!st.leftWingIntact && st.rightWingIntact) wingAsymmetryRoll = -4.0 * qratio;
+  if (!st.rightWingIntact && st.leftWingIntact) wingAsymmetryRoll = 4.0 * qratio;
+
+  const pdot = qratio * (ac.rollAuthority * st.ail * D2R - 2.5 * st.p + (st.tailIntact ? -1.2 : -0.4) * beta + 0.25 * st.r) + wingDrop + wingAsymmetryRoll;
+  const nBeta = st.tailIntact ? 2.4 : -0.35;
+  const nR = st.tailIntact ? -0.9 : -0.08;
+  const rdot = qratio * (ac.yawAuthority * st.rud * D2R + nBeta * beta + nR * st.r - 0.15 * st.ail * D2R) - thrustYaw / (ac.mass * ac.span * ac.span * 0.08);
+
+  st.p += pdot * dt; st.q += qdot * dt; st.r += rdot * dt;
+
+  // ---------- Structural checks / Detachments ----------
+  // 1. Vertical stabilizer separation
+  if (st.tailIntact) {
+    const finLoad = (Math.abs(2.4 * beta + 1.3 * st.rud * D2R) + 0.6 * Math.abs(beta)) * Math.pow(V / 128, 2);
+    if (finLoad > ac.vsLimit && iasKt > 140) {
+      st.tailIntact = false;
+      addEvent(t, "VERTICAL STABILIZER SEPARATION", "warning");
+      st.ap = false; st.at = false;
+    }
+  }
+
+  // 2. Engine separation under severe sideslip
+  if (!st.tailIntact && st.enginesAttached && Math.abs(beta * R2D) > 22 && iasKt > 140) {
+    st.enginesAttached = false;
+    st.engineDetached = Array(ac.engines).fill(true);
+    addEvent(t, "ENGINE SEPARATION", "warning");
+  }
+
+  // 3. Wing structural overload separation (> 3.8g or < -1.8g at high speed)
+  if ((nz > 3.8 || nz < -1.8) && iasKt > 220 && (st.leftWingIntact || st.rightWingIntact)) {
+    if (st.p < 0 || wheel < 0) {
+      st.leftWingIntact = false;
+      addEvent(t, "LEFT WING SEPARATION - G-OVERLOAD", "warning");
+    } else {
+      st.rightWingIntact = false;
+      addEvent(t, "RIGHT WING SEPARATION - G-OVERLOAD", "warning");
+    }
+    st.ap = false; st.at = false;
+  }
+
+  // 4. Overspeed breakup
+  if (iasKt > ac.vmo * 1.35 && st.tailIntact) {
+    st.tailIntact = false;
+    st.enginesAttached = false;
+    st.leftWingIntact = false;
+    addEvent(t, "IN-FLIGHT BREAKUP - OVERSPEED", "warning");
+    st.ap = false; st.at = false;
+  }
+
+  // attitude integration
+  const cp = Math.cos(st.phi), sp = Math.sin(st.phi), tt = Math.tan(st.theta), ct = Math.cos(st.theta);
+  st.phi += (st.p + (st.q * sp + st.r * cp) * tt) * dt;
+  st.theta += (st.q * cp - st.r * sp) * dt;
+  st.psi += ((st.q * sp + st.r * cp) / Math.max(0.1, Math.abs(ct)) * Math.sign(ct || 1)) * dt;
+  st.theta = clamp(st.theta, -89 * D2R, 89 * D2R);
+  if (st.phi > Math.PI) st.phi -= 2 * Math.PI;
+  if (st.phi < -Math.PI) st.phi += 2 * Math.PI;
+
+  // velocity integration (NED)
+  const acc = nedFromBody(ax, ay, az, st.phi, st.theta, st.psi);
+  st.vn += acc.n * dt; st.ve += acc.e * dt; st.vd += (acc.d + G) * dt;
+  st.n += st.vn * dt; st.e += st.ve * dt; st.d += st.vd * dt;
+
+  // Stall warning / stick shaker
+  const stallWarn = alphaDeg > alphaStall - 3 && iasKt > 40;
+  const stickShaker = stallWarn;
+  if (stallWarn && st.ap) { st.ap = false; st.at = false; addEvent(t, "AUTOPILOT DISCONNECT", "caution"); }
+
+  // GPWS alerts
+  const ra = (-st.d - groundM) * M2FT;
+  const vsFpm = -st.vd * M2FT * 60;
+  const tti = vsFpm < 0 ? ra / (-vsFpm / 60) : 999;
+  let gpws = "";
+  if (ra < 2500 && vsFpm < -1800) gpws = "SINK RATE";
+  if (ra < 1000 && !st.gear && vsFpm < -300) gpws = "TERRAIN";
+  if ((ra < 2000 && vsFpm < -3500) || (tti < 8 && ra < 2500) || (ra < 300 && !st.gear && vsFpm < -200)) gpws = "PULL UP";
+
+  // ---------- Ground Contact & Landing Evaluation ----------
+  const gearH = ac.span * 0.08;
+  const bellyH = ac.span * 0.035;
+  const contactAlt = groundM + (st.gear ? gearH : bellyH);
+  const sinkRateFpm = st.vd * M2FT * 60; // positive downward sink rate
+  const gs = Math.hypot(st.vn, st.ve) * MS2KT;
+  let stopped = false;
+
+  if (st.onGround && -st.d > contactAlt + 0.5 && -st.vd > 1.8) {
+    st.onGround = false; // genuine lift-off / takeoff
+  }
+
+  if (-st.d <= contactAlt || st.onGround) {
+    if (!st.onGround && !st.crashed) {
+      if (st.gear) {
+        if (sinkRateFpm <= 500 && Math.abs(rollDeg) < 12 && pitchDeg >= -2 && pitchDeg <= 14 && gs < 205 && st.tailIntact) {
+          st.onGround = true; st.groundSpeedAtTouch = gs; st.landingQuality = "SMOOTH";
+          addEvent(t, `TOUCHDOWN ${Math.round(sinkRateFpm)} FPM - SMOOTH LANDING`, "info");
+        } else if (sinkRateFpm <= 850 && Math.abs(rollDeg) < 14 && pitchDeg >= -3 && pitchDeg <= 15 && gs < 215 && st.tailIntact) {
+          st.onGround = true; st.groundSpeedAtTouch = gs; st.landingQuality = "NORMAL";
+          addEvent(t, `TOUCHDOWN ${Math.round(sinkRateFpm)} FPM - NORMAL`, "info");
+        } else if (sinkRateFpm <= 1250 && Math.abs(rollDeg) < 16 && pitchDeg >= -4 && pitchDeg <= 17 && gs < 225) {
+          st.onGround = true; st.groundSpeedAtTouch = gs; st.landingQuality = "FIRM";
+          addEvent(t, `TOUCHDOWN ${Math.round(sinkRateFpm)} FPM - FIRM / GEAR STRESS`, "caution");
+        } else if (sinkRateFpm <= 1550 && Math.abs(rollDeg) < 18 && pitchDeg >= -5 && pitchDeg <= 19) {
+          st.onGround = true; st.groundSpeedAtTouch = gs; st.landingQuality = "HARD";
+          addEvent(t, `HARD LANDING ${Math.round(sinkRateFpm)} FPM - GEAR COLLAPSE`, "warning");
+        } else {
+          st.crashed = true; st.fire = true; st.landingQuality = "CRASH";
+          st.d = -groundM;
+          addEvent(t, `IMPACT - ${Math.round(gs)} KTS, ${Math.round(sinkRateFpm)} FPM, ROLL ${Math.round(rollDeg)}°`, "warning");
+        }
+      } else {
+        // Gear-up / Belly landing
+        if (sinkRateFpm <= 650 && Math.abs(rollDeg) < 12 && pitchDeg >= -1 && pitchDeg <= 12 && gs < 205) {
+          st.onGround = true; st.groundSpeedAtTouch = gs; st.landingQuality = "BELLY";
+          addEvent(t, `EMERGENCY GEAR-UP TOUCHDOWN ${Math.round(sinkRateFpm)} FPM - CONTROLLED BELLY SLIDE`, "info");
+        } else {
+          st.crashed = true; st.fire = true; st.landingQuality = "CRASH";
+          st.d = -groundM;
+          addEvent(t, `IMPACT - ${Math.round(gs)} KTS, ${Math.round(sinkRateFpm)} FPM, ROLL ${Math.round(rollDeg)}°`, "warning");
+        }
+      }
+    }
+
+    if (st.onGround && !st.crashed) {
+      // Rollout
+      st.d = -contactAlt;
+      st.vd = 0;
+      st.phi *= 0.85; st.p = 0;
+      st.theta = Math.max(0, st.theta * 0.94); st.q = 0;
+
+      const speed = Math.hypot(st.vn, st.ve);
+      let decel = speed > 1 ? (st.gear ? 2.6 : 4.5) : 0;
+      if (st.spoilers > 0.5) decel += 1.8;
+      const ns = Math.max(0, speed - decel * dt);
+      if (speed > 0) { st.vn *= ns / speed; st.ve *= ns / speed; }
+      st.r *= 0.88;
+      if (ns > 1) st.psi = Math.atan2(st.ve, st.vn);
+
+      if (ns < 0.5) {
+        st.vn = 0; st.ve = 0;
+        if (st.groundSpeedAtTouch > 0) {
+          addEvent(t, "AIRCRAFT SAFELY STOPPED ON RUNWAY", "info");
+          st.groundSpeedAtTouch = 0;
+        }
+        stopped = true;
+      }
+    }
+  }
+
+  const vsOut = st.onGround ? 0 : -st.vd * M2FT * 60;
+  const f: FDRFrame = {
+    t: +t.toFixed(2),
+    x: st.e, y: st.n, alt: -st.d * M2FT,
+    ias: iasKt, gs: Math.hypot(st.vn, st.ve) * MS2KT, vs: vsOut,
+    pitch: st.theta * R2D, roll: st.phi * R2D, hdg: wrap360(st.psi * R2D),
+    aoa: alphaDeg, beta: beta * R2D,
+    column: st.ap ? st.elev / 25 : column, wheel: st.ap ? st.ail / 20 : wheel, pedal: st.ap ? 0 : pedal,
+    elev: st.elev, ail: st.ail, rudder: st.rud, flaps: st.flaps, gear: st.gear, spoilers: st.spoilers,
+    n1: st.n1.map((n) => +n.toFixed(1)),
+    ff: st.n1.map((n, i) => (st.failed[i] || st.engineDetached?.[i] || !st.enginesAttached ? 0 : Math.round(300 + Math.pow((n - 20) / 80, 2) * (ac.maxThrust / 25)))),
+    tla: st.n1.map((n) => clamp((n - 20) / 80, 0, 1)),
+    nz: st.onGround ? 1 : nz, ny, nx,
+    ap: st.ap, at: st.at,
+    apMode: st.ap ? "ALT HLD / HDG SEL" : "MANUAL",
+    stickShaker, gpws, masterWarning: st.fire || !st.tailIntact || !st.leftWingIntact || !st.rightWingIntact || st.failed.some(Boolean) || st.crashed,
+    tailIntact: st.tailIntact,
+    leftWingIntact: st.leftWingIntact,
+    rightWingIntact: st.rightWingIntact,
+    engineFail: st.failed.map((fail, i) => fail || st.engineDetached?.[i] || !st.enginesAttached || (st.crashed && i >= 0)),
+    engineDetached: st.engineDetached,
+    fire: st.fire, onGround: st.onGround, crashed: st.crashed,
+    landingQuality: st.landingQuality,
+  };
+
+  return { frame: f, stopped };
+}
+
 export function runSimulation(json: FlightJSON): FlightRecording {
   const ac: AircraftModel = AIRCRAFT[json.aircraftModel ?? "A300"];
   const init = json.initial!;
@@ -89,41 +469,11 @@ export function runSimulation(json: FlightJSON): FlightRecording {
   const dt = 0.02;
   const sub = Math.round(1 / hz / dt);
 
-  const V0 = init.ias * KT2MS;
-  const rho0 = airDensity(init.alt * FT2M);
-  const qbar0 = 0.5 * rho0 * V0 * V0;
-  const flaps0 = init.flaps ?? 0;
-  const clNeeded = (ac.mass * G) / (qbar0 * ac.wingArea);
-  const FLAP_CL = 0.03; // CL per degree of flap
-  const alphaTrim = (clNeeded - ac.cl0 - flaps0 * FLAP_CL) / ac.clAlpha; // rad
-  const cdTrim = ac.cd0 + ac.k * clNeeded * clNeeded + flaps0 * 0.0015 + ((init.gear ?? false) ? 0.02 : 0);
-  const dragTrim = cdTrim * qbar0 * ac.wingArea;
-  const thrTrim = clamp(Math.sqrt(dragTrim / (ac.engines * ac.maxThrust * (rho0 / 1.225))), 0.05, 1);
-
-  const psi0 = init.hdg * D2R;
-  const theta0 = (init.pitch ?? alphaTrim * R2D) * D2R;
-  // velocity along flight path with alpha => pitch - alpha = gamma
-  const gamma0 = theta0 - alphaTrim;
-  const st: SimState = {
-    n: init.y ?? 0, e: init.x ?? 0, d: -init.alt * FT2M,
-    vn: V0 * Math.cos(gamma0) * Math.cos(psi0), ve: V0 * Math.cos(gamma0) * Math.sin(psi0), vd: -V0 * Math.sin(gamma0),
-    phi: (init.roll ?? 0) * D2R, theta: theta0, psi: psi0,
-    p: 0, q: 0, r: 0,
-    elev: 0, ail: 0, rud: 0, flaps: flaps0, spoilers: 0,
-    gear: init.gear ?? false,
-    n1: Array(ac.engines).fill(20 + 80 * thrTrim),
-    failed: Array(ac.engines).fill(false),
-    tailIntact: true, enginesAttached: true, fire: false,
-    onGround: false, crashed: false,
-    ap: init.ap ?? true, at: init.ap ?? true,
-    apAlt: init.alt, apHdg: init.hdg, apIas: init.ias, apVs: null,
-    apInt: 0, thrInt: 0,
-    alphaTrim, thrTrim, stallShake: 0,
-  };
+  const st = createInitialSimState(ac, init, terrainElevFt);
 
   const cmd: Command = {
-    column: 0, wheel: 0, pedal: 0, throttle: init.throttle ?? thrTrim,
-    flaps: flaps0, gear: init.gear ?? false, spoilers: 0, ap: init.ap ?? true,
+    column: 0, wheel: 0, pedal: 0, throttle: init.throttle ?? st.thrTrim,
+    flaps: init.flaps ?? 0, gear: init.gear ?? false, spoilers: 0, ap: init.ap ?? true,
   };
 
   const frames: FDRFrame[] = [];
@@ -134,13 +484,7 @@ export function runSimulation(json: FlightJSON): FlightRecording {
 
   let segIdx = 0;
   let crashTime: number | undefined;
-  let stickShaker = false;
-  let gpws = "";
   let lastEvent: string | undefined;
-  let prevStallWarn = false;
-  let prevGpws = "";
-  let groundSpeedAtTouch = 0;
-  let engineFailEvent: boolean[] = Array(ac.engines).fill(false);
 
   const applySegment = (seg: ScriptSegment, t: number) => {
     if (seg.column !== undefined) cmd.column = seg.column;
@@ -168,7 +512,7 @@ export function runSimulation(json: FlightJSON): FlightRecording {
     cmd.wheelOsc = seg.wheelOsc ? { ...seg.wheelOsc, t0: seg.t } : undefined;
     cmd.columnOsc = seg.columnOsc ? { ...seg.columnOsc, t0: seg.t } : undefined;
     if (seg.engineFail) {
-      for (const i of seg.engineFail) if (i < ac.engines) { st.failed[i] = true; }
+      for (const i of seg.engineFail) if (i < ac.engines) { st.failed[i] = true; addEvent(t, `ENGINE ${i + 1} FAILURE`, "warning"); }
     }
     if (seg.fire !== undefined) { st.fire = seg.fire; if (seg.fire) addEvent(t, "ENGINE FIRE WARNING", "warning"); }
     if (seg.note) { addEvent(t, seg.note.toUpperCase()); lastEvent = seg.note; }
@@ -186,253 +530,23 @@ export function runSimulation(json: FlightJSON): FlightRecording {
     }
 
     if (st.crashed) {
+      if (crashTime === undefined) crashTime = t;
       postCrashSteps++;
       if (postCrashSteps > 6 / dt) break;
     } else {
-      // ---------- Air data ----------
-      const altM = -st.d;
-      const rho = airDensity(altM);
-      const { u, v, w } = bodyFromNed(st.vn, st.ve, st.vd, st.phi, st.theta, st.psi);
-      const V = Math.max(1, Math.hypot(u, v, w));
-      const alpha = Math.atan2(w, Math.max(1, u));
-      const beta = Math.asin(clamp(v / V, -1, 1));
-      const qbar = 0.5 * rho * V * V;
-      const iasKt = V * Math.sqrt(rho / 1.225) * MS2KT;
-      const qratio = clamp(qbar / 10000, 0.02, 3);
+      const { frame, stopped } = stepSim(st, cmd, ac, groundM, dt, t, addEvent);
+      if (lastEvent) { frame.event = lastEvent; lastEvent = undefined; }
 
-      // ---------- Inputs ----------
-      let column = cmd.column, wheel = cmd.wheel, pedal = cmd.pedal;
-      if (cmd.pedalOsc) pedal += cmd.pedalOsc.amp * Math.tanh(3 * Math.sin((2 * Math.PI * (t - cmd.pedalOsc.t0)) / cmd.pedalOsc.period));
-      if (cmd.wheelOsc) wheel += cmd.wheelOsc.amp * Math.sin((2 * Math.PI * (t - cmd.wheelOsc.t0)) / cmd.wheelOsc.period);
-      if (cmd.columnOsc) column += cmd.columnOsc.amp * Math.sin((2 * Math.PI * (t - cmd.columnOsc.t0)) / cmd.columnOsc.period);
-      column = clamp(column, -1, 1); wheel = clamp(wheel, -1, 1); pedal = clamp(pedal, -1, 1);
-
-      let elevCmd = 0, ailCmd = 0, rudCmd = 0, thrCmd = cmd.throttle;
-      const pitchDeg = st.theta * R2D, rollDeg = st.phi * R2D, hdgDeg = wrap360(st.psi * R2D);
-      const vzUp = -st.vd;
-
-      let vzCmdAT = 0;
-      if (st.ap && !st.onGround) {
-        const altErr = st.apAlt - altM * M2FT;
-        let vzCmd = clamp(altErr * 0.08, -8, 8); // m/s
-        if (st.apVs !== null) vzCmd = clamp((st.apVs * FT2M) / 60, -20, 20);
-        vzCmdAT = vzCmd;
-        const vzErr = vzCmd - vzUp;
-        st.apInt = clamp(st.apInt + 0.25 * vzErr * dt, -10, 10);
-        const pitchCmd = clamp(st.alphaTrim * R2D + 0.8 * vzErr + st.apInt, -12, 15);
-        elevCmd = clamp(2.5 * (pitchCmd - pitchDeg) - 1.2 * st.q * R2D, -25, 25);
-        const hdgErr = angDiff(st.apHdg, hdgDeg);
-        const bankCmd = clamp(1.5 * hdgErr, -25, 25);
-        ailCmd = clamp(1.2 * (bankCmd - rollDeg) - 0.6 * st.p * R2D, -20, 20);
-      } else {
-        st.apInt = 0;
-        elevCmd = column * 25;
-        ailCmd = wheel * 20;
-        rudCmd = pedal * 30;
-      }
-      if (st.at && !st.onGround) {
-        const spdErr = st.apIas - iasKt;
-        st.thrInt = clamp(st.thrInt + 0.003 * spdErr * dt, -0.5, 0.5);
-        thrCmd = clamp(st.thrTrim + 0.012 * spdErr + st.thrInt + 0.03 * vzCmdAT, 0, 1);
-      } else {
-        st.thrInt = 0;
-      }
-      // yaw damper / turn coordination
-      if (st.tailIntact) rudCmd += clamp(0.35 * beta * R2D - 0.25 * st.r * R2D, -4, 4);
-
-      // rudder limiter (function of speed)
-      const rudLimit = clamp(30 * Math.pow(135 / Math.max(iasKt, 60), 2), 4, 30);
-      rudCmd = clamp(rudCmd, -rudLimit, rudLimit);
-
-      // actuator rate limits
-      const move = (cur: number, tgt: number, rate: number) => cur + clamp(tgt - cur, -rate * dt, rate * dt);
-      st.elev = move(st.elev, elevCmd, 40);
-      st.ail = move(st.ail, ailCmd, 60);
-      st.rud = st.tailIntact ? move(st.rud, rudCmd, 60) : 0;
-      st.flaps = move(st.flaps, cmd.flaps, 2.0);
-      st.spoilers = move(st.spoilers, cmd.spoilers, 1.0);
-      st.gear = cmd.gear;
-
-      // engines
-      let thrust = 0;
-      for (let i = 0; i < ac.engines; i++) {
-        if (st.failed[i] || !st.enginesAttached) {
-          st.n1[i] = move(st.n1[i], 12, 12);
-          if (!engineFailEvent[i] && st.failed[i]) { engineFailEvent[i] = true; addEvent(t, `ENGINE ${i + 1} FAILURE`, "warning"); }
-        } else {
-          const n1Cmd = 20 + 80 * clamp(thrCmd, 0, 1);
-          const rate = n1Cmd > st.n1[i] ? 8 + 10 * ((st.n1[i] - 20) / 80) : 15;
-          st.n1[i] = move(st.n1[i], n1Cmd, rate);
-          const frac = Math.pow(clamp((st.n1[i] - 20) / 80, 0, 1), 2);
-          thrust += frac * ac.maxThrust * (rho / 1.225);
-        }
-      }
-      // asymmetric thrust yaw
-      let thrustYaw = 0;
-      if (ac.engines >= 2) {
-        const arm = ac.span * 0.22;
-        for (let i = 0; i < ac.engines; i++) {
-          const side = ac.engines === 3 ? [-1, 0, 1][i] : (i < ac.engines / 2 ? -1 : 1);
-          const frac = st.failed[i] || !st.enginesAttached ? 0 : Math.pow(clamp((st.n1[i] - 20) / 80, 0, 1), 2);
-          thrustYaw += side * frac * ac.maxThrust * (rho / 1.225) * arm * (ac.engines === 4 && (i === 0 || i === 3) ? 1.8 : 1);
-        }
-      }
-
-      // ---------- Aero ----------
-      const alphaDeg = alpha * R2D;
-      const alphaStall = ac.alphaStall - st.flaps * 0.08;
-      let cl = ac.cl0 + ac.clAlpha * alpha + st.flaps * FLAP_CL - st.spoilers * 0.25;
-      let stalled = false;
-      if (alphaDeg > alphaStall) {
-        stalled = true;
-        const clMax = ac.cl0 + ac.clAlpha * alphaStall * D2R + st.flaps * FLAP_CL;
-        cl = Math.max(clMax * 0.55, clMax - 0.06 * (alphaDeg - alphaStall));
-      }
-      if (alphaDeg < -10) cl = Math.max(cl, -0.8);
-      const cd = ac.cd0 + ac.k * cl * cl + st.flaps * 0.0015 + (st.gear ? 0.02 : 0) + st.spoilers * 0.06 + (stalled ? 0.05 : 0) + (st.tailIntact ? 0 : 0.01) + Math.abs(beta) * 0.1;
-      const L = qbar * ac.wingArea * cl;
-      const Dg = qbar * ac.wingArea * cd;
-      const cyb = st.tailIntact ? -1.3 : -0.5;
-      const Y = qbar * ac.wingArea * (cyb * beta + 0.25 * st.rud * D2R);
-
-      // forces body frame
-      const ca = Math.cos(alpha), sa = Math.sin(alpha);
-      const fx = thrust - Dg * ca + L * sa;
-      const fy = Y;
-      const fz = -Dg * sa - L * ca;
-      const ax = fx / ac.mass, ay = fy / ac.mass, az = fz / ac.mass;
-
-      const nz = -az / G;
-      const ny = ay / G;
-      const nx = ax / G;
-
-      // moments (angular accelerations)
-      const a0 = st.alphaTrim;
-      const pitchStab = -3.0 * (alpha - a0) * (stalled ? 0.4 : 1) - 1.6 * st.q;
-      const qdot = qratio * (ac.pitchAuthority * st.elev * D2R + pitchStab) + (stalled ? -0.3 : 0) * qratio;
-      const wingDrop = stalled ? 0.6 * Math.sin(t * 2.3) * qratio : 0;
-      const pdot = qratio * (ac.rollAuthority * st.ail * D2R - 2.5 * st.p + (st.tailIntact ? -1.2 : -0.4) * beta + 0.25 * st.r) + wingDrop;
-      const nBeta = st.tailIntact ? 2.4 : -0.35;
-      const nR = st.tailIntact ? -0.9 : -0.08;
-      // right-side thrust yaws the nose LEFT (negative r)
-      const rdot = qratio * (ac.yawAuthority * st.rud * D2R + nBeta * beta + nR * st.r - 0.15 * st.ail * D2R) - thrustYaw / (ac.mass * ac.span * ac.span * 0.08);
-
-      st.p += pdot * dt; st.q += qdot * dt; st.r += rdot * dt;
-
-      // structural: vertical stabilizer load
-      if (st.tailIntact) {
-        const finLoad = (Math.abs(2.4 * beta + 1.3 * st.rud * D2R) + 0.6 * Math.abs(beta)) * Math.pow(V / 128, 2);
-        if (finLoad > ac.vsLimit && iasKt > 150) {
-          st.tailIntact = false;
-          addEvent(t, "VERTICAL STABILIZER SEPARATION", "warning");
-          st.ap = false; st.at = false;
-        }
-      }
-      if (!st.tailIntact && st.enginesAttached && Math.abs(beta * R2D) > 24 && iasKt > 150) {
-        st.enginesAttached = false;
-        addEvent(t, "ENGINE SEPARATION", "warning");
-      }
-      // overspeed structural
-      if (iasKt > ac.vmo * 1.3 && st.tailIntact) {
-        st.tailIntact = false; st.enginesAttached = false;
-        addEvent(t, "IN-FLIGHT BREAKUP - OVERSPEED", "warning");
-        st.ap = false; st.at = false;
-      }
-
-      // attitude integration
-      const cp = Math.cos(st.phi), sp = Math.sin(st.phi), tt = Math.tan(st.theta), ct = Math.cos(st.theta);
-      st.phi += (st.p + (st.q * sp + st.r * cp) * tt) * dt;
-      st.theta += (st.q * cp - st.r * sp) * dt;
-      st.psi += ((st.q * sp + st.r * cp) / Math.max(0.1, Math.abs(ct)) * Math.sign(ct || 1)) * dt;
-      st.theta = clamp(st.theta, -89 * D2R, 89 * D2R);
-      if (st.phi > Math.PI) st.phi -= 2 * Math.PI;
-      if (st.phi < -Math.PI) st.phi += 2 * Math.PI;
-
-      // velocity integration (NED)
-      const acc = nedFromBody(ax, ay, az, st.phi, st.theta, st.psi);
-      st.vn += acc.n * dt; st.ve += acc.e * dt; st.vd += (acc.d + G) * dt;
-      st.n += st.vn * dt; st.e += st.ve * dt; st.d += st.vd * dt;
-
-      // stall warning
-      const stallWarn = alphaDeg > alphaStall - 3 && iasKt > 40;
-      stickShaker = stallWarn;
-      if (stallWarn && !prevStallWarn) addEvent(t, "STICK SHAKER / STALL WARNING", "warning");
-      prevStallWarn = stallWarn;
-      if (stallWarn && st.ap) { st.ap = false; st.at = false; addEvent(t, "AUTOPILOT DISCONNECT", "caution"); }
-
-      // GPWS
-      const ra = (-st.d - groundM) * M2FT;
-      const vsFpm = -st.vd * M2FT * 60;
-      const tti = vsFpm < 0 ? ra / (-vsFpm / 60) : 999;
-      gpws = "";
-      if (ra < 2500 && vsFpm < -1800) gpws = "SINK RATE";
-      if (ra < 1000 && !st.gear && vsFpm < -300) gpws = "TERRAIN";
-      if ((ra < 2000 && vsFpm < -3500) || (tti < 8 && ra < 2500) || (ra < 300 && !st.gear && vsFpm < -200)) gpws = "PULL UP";
-      if (ra < 50) gpws = prevGpws;
-      if (gpws && gpws !== prevGpws) addEvent(t, `GPWS: ${gpws}`, "warning");
-      prevGpws = gpws;
-
-      // ---------- Ground contact ----------
-      if (st.onGround && -st.d > groundM + 0.5 && -st.vd > 1.5) st.onGround = false; // genuine lift-off / bounce
-      if (-st.d <= groundM || st.onGround) {
-        const gs = Math.hypot(st.vn, st.ve) * MS2KT;
-        const softTouch = st.gear && vsFpm > -700 && Math.abs(rollDeg) < 8 && pitchDeg > -2 && pitchDeg < 13 && gs < 190 && st.tailIntact;
-        if (!st.onGround) {
-          if (softTouch) {
-            st.onGround = true; groundSpeedAtTouch = gs;
-            addEvent(t, `TOUCHDOWN ${Math.round(-vsFpm)} FPM`, "info");
-          } else {
-            st.crashed = true; crashTime = t;
-            st.d = -groundM;
-            addEvent(t, `IMPACT - ${Math.round(gs)} KTS, ${Math.round(-vsFpm)} FPM, ROLL ${Math.round(rollDeg)}°`, "warning");
-            st.fire = true;
-          }
-        }
-        if (st.onGround && !st.crashed) {
-          // rollout
-          st.d = -groundM; st.vd = 0;
-          st.phi *= 0.9; st.p = 0;
-          st.theta = Math.max(0, st.theta * 0.97); st.q = 0;
-          const speed = Math.hypot(st.vn, st.ve);
-          const decel = speed > 1 ? 2.2 + (st.spoilers > 0.5 ? 1.0 : 0) : 0;
-          const ns = Math.max(0, speed - decel * dt);
-          if (speed > 0) { st.vn *= ns / speed; st.ve *= ns / speed; }
-          st.r *= 0.9; if (ns > 1) st.psi = Math.atan2(st.ve, st.vn);
-          if (ns < 0.5) { st.vn = 0; st.ve = 0; }
-        }
-      }
-
-      // record
       if (step % sub === 0) {
-        const vsOut = st.onGround ? 0 : -st.vd * M2FT * 60;
-        const f: FDRFrame = {
-          t: +t.toFixed(2),
-          x: st.e, y: st.n, alt: -st.d * M2FT,
-          ias: iasKt, gs: Math.hypot(st.vn, st.ve) * MS2KT, vs: vsOut,
-          pitch: st.theta * R2D, roll: st.phi * R2D, hdg: wrap360(st.psi * R2D),
-          aoa: alphaDeg, beta: beta * R2D,
-          column: st.ap ? st.elev / 25 : column, wheel: st.ap ? st.ail / 20 : wheel, pedal: st.ap ? 0 : pedal,
-          elev: st.elev, ail: st.ail, rudder: st.rud, flaps: st.flaps, gear: st.gear, spoilers: st.spoilers,
-          n1: st.n1.map((n) => +n.toFixed(1)),
-          ff: st.n1.map((n, i) => (st.failed[i] || !st.enginesAttached ? 0 : Math.round(300 + Math.pow((n - 20) / 80, 2) * (ac.maxThrust / 25)))),
-          tla: st.n1.map((n) => clamp((n - 20) / 80, 0, 1)),
-          nz: st.onGround ? 1 : nz, ny, nx,
-          ap: st.ap, at: st.at,
-          apMode: st.ap ? "ALT HLD / HDG SEL" : "MANUAL",
-          stickShaker, gpws, masterWarning: st.fire || !st.tailIntact || st.failed.some(Boolean) || st.crashed,
-          tailIntact: st.tailIntact, engineFail: st.failed.map((f, i) => f || !st.enginesAttached || (st.crashed && i >= 0)),
-          fire: st.fire, onGround: st.onGround, crashed: st.crashed,
-          event: lastEvent,
-        };
-        lastEvent = undefined;
-        frames.push(f);
-        if (st.crashed) {
-          // freeze subsequent frames
+        frames.push(frame);
+      }
+
+      if (stopped && frames.length > 20) {
+        // give a few frames at rest
+        for (let i = 1; i <= 20; i++) {
+          frames.push({ ...frame, t: +(t + i / hz).toFixed(2), vs: 0, gs: 0, ias: 0 });
         }
-        if (st.onGround && !st.crashed && Math.hypot(st.vn, st.ve) < 0.5 && groundSpeedAtTouch > 0) {
-          addEvent(t, "AIRCRAFT STOPPED", "info");
-          break;
-        }
+        break;
       }
       continue;
     }
@@ -481,7 +595,6 @@ export function buildFromFrames(json: FlightJSON): FlightRecording {
   const events: FlightRecording["events"] = [];
   const out: FDRFrame[] = [];
 
-  // pre-fill derived positions if missing
   let px = raw[0].x ?? 0, py = raw[0].y ?? 0;
   const positions: { x: number; y: number }[] = [];
   for (let i = 0; i < raw.length; i++) {
@@ -518,8 +631,8 @@ export function buildFromFrames(json: FlightJSON): FlightRecording {
     };
     const ias = lerp(num(a, "ias", 200), num(b, "ias", 200), k);
     const crashedFlag = (k >= 1 ? b.crashed : a.crashed) ?? false;
-    const onGround = alt - terrainElevFt < 3;
-    const crashed = crashedFlag || (onGround && Math.abs(lerp(num(a, "roll", 0), num(b, "roll", 0), k)) > 10) || (onGround && vsDefault < -1200);
+    const onGround = alt - terrainElevFt < 4;
+    const crashed = crashedFlag || (onGround && Math.abs(lerp(num(a, "roll", 0), num(b, "roll", 0), k)) > 18) || (onGround && vsDefault < -1400);
     if (crashed && crashTime === undefined) { crashTime = t; events.push({ t, text: "IMPACT", severity: "warning" }); }
     const f: FDRFrame = {
       t: +t.toFixed(2),
@@ -544,6 +657,8 @@ export function buildFromFrames(json: FlightJSON): FlightRecording {
       gpws: (k < 0.5 ? a.gpws : b.gpws) ?? "",
       masterWarning: (k < 0.5 ? a.masterWarning : b.masterWarning) ?? false,
       tailIntact: (k < 0.5 ? a.tailIntact : b.tailIntact) ?? true,
+      leftWingIntact: true,
+      rightWingIntact: true,
       engineFail: (k < 0.5 ? a.engineFail : b.engineFail) ?? Array(engines).fill(false),
       fire: ((k < 0.5 ? a.fire : b.fire) ?? false) || !!crashed,
       onGround: onGround && !crashed,
@@ -553,7 +668,6 @@ export function buildFromFrames(json: FlightJSON): FlightRecording {
     if (a.event && Math.abs(t - a.t!) < 1 / hz / 2) events.push({ t: a.t!, text: a.event.toUpperCase(), severity: "info" });
     out.push(f);
     if (crashed) {
-      // add 6s frozen
       for (let e = 1; e <= 6 * hz; e++) out.push({ ...f, t: +(t + e / hz).toFixed(2), ias: 0, gs: 0, vs: 0, n1: f.n1.map(() => 0), event: undefined });
       break;
     }

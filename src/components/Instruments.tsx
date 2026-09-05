@@ -206,7 +206,15 @@ export function VBar({ value, min, max, label, unit, color = "#33ff55", center =
 }
 
 // ---------------- Rudder pedal / surface (image-1 style) ----------------
-export function RudderPanel({ f }: { f: FDRFrame }) {
+export function RudderPanel({ f, onPedalMove }: { f: FDRFrame; onPedalMove?: (pedal: number) => void }) {
+  const handlePointer = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!onPedalMove || e.buttons !== 1) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const nx = (e.clientX - rect.left) / rect.width;
+    const pedal = clamp((nx * 200 - 100) / 80, -1, 1);
+    onPedalMove(pedal);
+  };
+
   const HBar = ({ v, max, y, label }: { v: number; max: number; y: number; label: string }) => {
     const W = 160;
     const x = 20 + ((clamp(v, -max, max) + max) / (2 * max)) * W;
@@ -225,7 +233,12 @@ export function RudderPanel({ f }: { f: FDRFrame }) {
     );
   };
   return (
-    <svg viewBox="0 0 200 200" className="w-full h-full">
+    <svg
+      viewBox="0 0 200 200"
+      className="w-full h-full cursor-pointer"
+      onPointerDown={handlePointer}
+      onPointerMove={handlePointer}
+    >
       <text x={100} y={20} textAnchor="middle" fill="#fff" fontSize={18} fontFamily="Arial" fontWeight="bold" letterSpacing={2}>RUDDER:</text>
       <HBar v={f.pedal} max={1} y={58} label="PEDAL" />
       <line x1={10} x2={190} y1={96} y2={96} stroke="#666" />
@@ -237,11 +250,27 @@ export function RudderPanel({ f }: { f: FDRFrame }) {
 }
 
 // ---------------- Control column / wheel ----------------
-export function YokePanel({ f }: { f: FDRFrame }) {
+export function YokePanel({ f, onInteractiveMove }: { f: FDRFrame; onInteractiveMove?: (wheel: number, column: number) => void }) {
   const cx = 100 + f.wheel * 60;
   const cy = 100 - f.column * 55;
+
+  const handlePointer = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!onInteractiveMove || e.buttons !== 1) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const nx = (e.clientX - rect.left) / rect.width;
+    const ny = (e.clientY - rect.top) / rect.height;
+    const wheel = clamp((nx * 200 - 100) / 60, -1, 1);
+    const column = clamp(-((ny * 200 - 100) / 55), -1, 1);
+    onInteractiveMove(wheel, column);
+  };
+
   return (
-    <svg viewBox="0 0 200 200" className="w-full h-full">
+    <svg
+      viewBox="0 0 200 200"
+      className="w-full h-full cursor-crosshair"
+      onPointerDown={handlePointer}
+      onPointerMove={handlePointer}
+    >
       <text x={100} y={16} textAnchor="middle" fill="#fff" fontSize={11} fontFamily="Arial" fontWeight="bold">CONTROL WHEEL / COLUMN</text>
       <rect x={38} y={38} width={124} height={124} fill="#0a0a0a" stroke="#9a9a9a" />
       <line x1={100} x2={100} y1={38} y2={162} stroke="#444" />

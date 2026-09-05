@@ -29,8 +29,12 @@ interface AircraftParts {
   elevL: THREE.Mesh; elevR: THREE.Mesh;
   ailL: THREE.Mesh; ailR: THREE.Mesh;
   flapL: THREE.Mesh; flapR: THREE.Mesh;
+  spoilers: THREE.Mesh[];
+  wings: THREE.Mesh[];
+  wingL: THREE.Mesh; wingR: THREE.Mesh;
   gear: THREE.Group;
   engines: THREE.Group[];
+  spinners: THREE.Mesh[];
   flames: THREE.Mesh[];
   L: number;
 }
@@ -115,6 +119,27 @@ export function buildAircraft(model: AircraftModel): AircraftParts {
   placeSurf(ailR, half * 0.7, half * 0.95, 1); placeSurf(ailL, half * 0.7, half * 0.95, -1);
   placeSurf(flapR, r * 0.7, half * 0.62, 1); placeSurf(flapL, r * 0.7, half * 0.62, -1);
 
+  // spoilers (upper wing surface panels)
+  const spoilers: THREE.Mesh[] = [];
+  for (const sgn of [1, -1]) {
+    const spW = half * 0.26;
+    const spChord = cr * 0.22;
+    const spX = half * 0.44;
+    const spGeo = new THREE.BoxGeometry(spW, r * 0.08, spChord);
+    spGeo.translate(0, 0, -spChord / 2); // hinge at spoiler leading edge
+    const spMesh = new THREE.Mesh(spGeo, matCtrl);
+    spMesh.position.set(sgn * spX, -r * 0.45 + Math.tan(5 * D2R) * spX + r * 0.18, teAt(spX) - cr * 0.32);
+    group.add(spMesh);
+    spoilers.push(spMesh);
+  }
+
+  // winglets at wingtips
+  for (const sgn of [1, -1]) {
+    const wlet = new THREE.Mesh(new THREE.BoxGeometry(0.12, r * 0.65, cr * 0.3), matStripe);
+    wlet.position.set(sgn * half, -r * 0.45 + Math.tan(5 * D2R) * half + r * 0.3, teAt(half) - cr * 0.14);
+    group.add(wlet);
+  }
+
   // horizontal stabilizer + elevators (shape y = forward = -z)
   const hs = span * 0.19, hcr = L * 0.09, hct = hcr * 0.4, hsweep = Math.tan(30 * D2R) * hs;
   const hFwd = -(L * 0.31 + L * 0.17); // forward coordinate (negative = aft)
@@ -137,10 +162,11 @@ export function buildAircraft(model: AircraftModel): AircraftParts {
   }
   group.add(tailGroup);
 
-  // vertical fin + rudder
+  // vertical fin + rudder (fixed to rear tail cone, not in cockpit)
   const fin = new THREE.Group();
   const fh = L * (model.key === "A300" ? 0.155 : 0.135), fcr = L * 0.16, fct = fcr * 0.45, fsweep = Math.tan(38 * D2R) * fh;
-  const finShape = trapezoid(0, -(L * 0.31 + L * 0.02) + 0, -(L * 0.31 + L * 0.02) + fcr, fh, -(L * 0.31 + L * 0.02) + fsweep, -(L * 0.31 + L * 0.02) + fsweep + fct);
+  const fRootZ = L * 0.31 + L * 0.02;
+  const finShape = trapezoid(0, fRootZ, fRootZ + fcr, fh, fRootZ + fsweep, fRootZ + fsweep + fct);
   // shape: x = height, y = aft position ; rotate so x->up, y->+z
   const finGeo = new THREE.ExtrudeGeometry(finShape, { depth: r * 0.16, bevelEnabled: false });
   finGeo.translate(0, 0, -r * 0.08);
@@ -150,17 +176,18 @@ export function buildAircraft(model: AircraftModel): AircraftParts {
   fin.add(finMesh);
   // logo band on fin
   const band = new THREE.Mesh(new THREE.BoxGeometry(r * 0.2, fh * 0.5, fcr * 0.25), matStripe);
-  band.position.set(0, r * 0.8 + fh * 0.5, L * 0.31 + L * 0.02 + fsweep * 0.5 + fcr * 0.4);
+  band.position.set(0, r * 0.8 + fh * 0.5, fRootZ + fsweep * 0.5 + fcr * 0.4);
   fin.add(band);
   const rudGeo = new THREE.BoxGeometry(r * 0.12, fh * 0.85, fcr * 0.3);
   rudGeo.translate(0, fh * 0.45, fcr * 0.15);
   const rudder = new THREE.Mesh(rudGeo, matCtrl);
-  rudder.position.set(0, r * 0.8, L * 0.31 + L * 0.02 + fcr * 0.72 + fsweep * 0.35);
+  rudder.position.set(0, r * 0.8, fRootZ + fcr * 0.72 + fsweep * 0.35);
   fin.add(rudder);
   group.add(fin);
 
   // engines
   const engines: THREE.Group[] = [];
+  const spinners: THREE.Mesh[] = [];
   const flames: THREE.Mesh[] = [];
   const matFlame = new THREE.MeshBasicMaterial({ color: "#ff7a00", transparent: true, opacity: 0.85 });
   const er = r * 0.55, el = L * 0.11;
@@ -170,6 +197,8 @@ export function buildAircraft(model: AircraftModel): AircraftParts {
     nac.rotation.x = -Math.PI / 2; g.add(nac);
     const inlet = new THREE.Mesh(new THREE.CylinderGeometry(er * 0.8, er * 0.8, 0.3, 16), matDark);
     inlet.rotation.x = -Math.PI / 2; inlet.position.z = -el / 2 - 0.1; g.add(inlet);
+    const spinner = new THREE.Mesh(new THREE.ConeGeometry(er * 0.28, er * 0.5, 12), matDark);
+    spinner.rotation.x = -Math.PI / 2; spinner.position.z = -el / 2 + 0.1; g.add(spinner); spinners.push(spinner);
     const pylon = new THREE.Mesh(new THREE.BoxGeometry(er * 0.3, er * 1.1, el * 0.6), matFus);
     pylon.position.set(0, er * 0.9, el * 0.05); g.add(pylon);
     const flame = new THREE.Mesh(new THREE.ConeGeometry(er * 0.9, el * 1.6, 10), matFlame);
@@ -202,7 +231,7 @@ export function buildAircraft(model: AircraftModel): AircraftParts {
   mkGear(0, -(L * 0.31 + L * 0.02)); mkGear(r * 1.1, wingFwd * -1 + cr * 0.15); mkGear(-r * 1.1, wingFwd * -1 + cr * 0.15);
   group.add(gear);
 
-  return { group, fin, rudder, elevL, elevR, ailL, ailR, flapL, flapR, gear, engines, flames, L };
+  return { group, fin, rudder, elevL, elevR, ailL, ailR, flapL, flapR, spoilers, wings, wingL: wings[1], wingR: wings[0], gear, engines, spinners, flames, L };
 }
 
 // ---------------- Terrain textures ----------------
@@ -562,17 +591,38 @@ function CrashEffects({ rec, timeRef, model }: { rec: FlightRecording; timeRef: 
   );
 }
 
-// Separated parts (fin / engines) falling ballistically after structural failure
+// Separated parts (fin / engines / wings) falling ballistically after structural failure
 function SeparatedParts({ rec, timeRef, model }: { rec: FlightRecording; timeRef: React.MutableRefObject<number>; model: AircraftModel }) {
   const finRef = useRef<THREE.Group>(null);
   const engRefs = useRef<THREE.Group[]>([]);
-  const finEvent = rec.events.find((e) => e.text.includes("VERTICAL STABILIZER") || e.text.includes("BREAKUP"));
-  const engEvent = rec.events.find((e) => e.text.includes("ENGINE SEPARATION") || e.text.includes("BREAKUP"));
-  const finStart = useMemo(() => (finEvent ? sampleAt(rec, finEvent.t) : null), [rec, finEvent]);
-  const engStart = useMemo(() => (engEvent ? sampleAt(rec, engEvent.t) : null), [rec, engEvent]);
+  const wingRef = useRef<THREE.Group>(null);
+
+  const finStart = useMemo(() => {
+    const ev = rec.events.find((e) => e.text.includes("VERTICAL STABILIZER") || e.text.includes("BREAKUP"));
+    if (ev) return { t: ev.t, frame: sampleAt(rec, ev.t) };
+    const firstDetached = rec.frames.find((f) => !f.tailIntact);
+    if (firstDetached) return { t: firstDetached.t, frame: firstDetached };
+    return null;
+  }, [rec]);
+
+  const engStart = useMemo(() => {
+    const ev = rec.events.find((e) => e.text.includes("ENGINE SEPARATION") || e.text.includes("BREAKUP"));
+    if (ev) return { t: ev.t, frame: sampleAt(rec, ev.t) };
+    const firstDetached = rec.frames.find((f) => f.engineDetached?.some(Boolean));
+    if (firstDetached) return { t: firstDetached.t, frame: firstDetached };
+    return null;
+  }, [rec]);
+
+  const wingStart = useMemo(() => {
+    const ev = rec.events.find((e) => e.text.includes("WING") || e.text.includes("BREAKUP"));
+    if (ev) return { t: ev.t, frame: sampleAt(rec, ev.t), isLeft: ev.text.includes("LEFT") };
+    const firstDetached = rec.frames.find((f) => f.leftWingIntact === false || f.rightWingIntact === false);
+    if (firstDetached) return { t: firstDetached.t, frame: firstDetached, isLeft: firstDetached.leftWingIntact === false };
+    return null;
+  }, [rec]);
+
   const parts = useMemo(() => buildAircraft(model), [model]);
   const groundY = rec.terrainElevation * FT2M;
-  const L = parts.L;
 
   const ballistic = (start: FDRFrame, dtc: number, ox: number, oz: number, dragK: number) => {
     const hdg = start.hdg * D2R;
@@ -589,43 +639,59 @@ function SeparatedParts({ rec, timeRef, model }: { rec: FlightRecording; timeRef
 
   useFrame(() => {
     const t = timeRef.current;
-    if (finRef.current && finStart && finEvent) {
-      const dtc = t - finEvent.t;
+    if (finRef.current && finStart) {
+      const dtc = t - finStart.t;
       finRef.current.visible = dtc > 0;
       if (dtc > 0) {
-        const b = ballistic(finStart, dtc, 0, 0, 0.12);
+        const b = ballistic(finStart.frame, dtc, 0, 0, 0.12);
         finRef.current.position.set(b.x, b.y, b.z);
         const spin = b.landed ? 0 : dtc;
-        finRef.current.rotation.set(spin * 2.1, -finStart.hdg * D2R + spin * 0.8, b.landed ? 1.4 : spin * 1.5);
+        finRef.current.rotation.set(spin * 2.1, -finStart.frame.hdg * D2R + spin * 0.8, b.landed ? 1.4 : spin * 1.5);
       }
     }
     engRefs.current.forEach((g, i) => {
-      if (!g || !engStart || !engEvent) return;
-      const dtc = t - engEvent.t;
+      if (!g || !engStart) return;
+      const dtc = t - engStart.t;
       g.visible = dtc > 0;
       if (dtc > 0) {
-        const b = ballistic(engStart, dtc, (i % 2 ? 1 : -1) * (12 + i * 6), (i - 1) * 8, 0.05);
+        const b = ballistic(engStart.frame, dtc, (i % 2 ? 1 : -1) * (12 + i * 6), (i - 1) * 8, 0.05);
         g.position.set(b.x, b.y, b.z);
-        g.rotation.set(dtc * 1.3 + i, -engStart.hdg * D2R, dtc * 0.9);
+        g.rotation.set(dtc * 1.3 + i, -engStart.frame.hdg * D2R, dtc * 0.9);
       }
     });
+    if (wingRef.current && wingStart) {
+      const dtc = t - wingStart.t;
+      wingRef.current.visible = dtc > 0;
+      if (dtc > 0) {
+        const b = ballistic(wingStart.frame, dtc, wingStart.isLeft ? -15 : 15, 0, 0.09);
+        wingRef.current.position.set(b.x, b.y, b.z);
+        const spin = b.landed ? 0 : dtc * 3.5;
+        wingRef.current.rotation.set(spin * 1.8, -wingStart.frame.hdg * D2R, spin);
+      }
+    }
   });
 
   const finClone = useMemo(() => parts.fin.clone(), [parts]);
   const engClones = useMemo(() => parts.engines.map((e) => { const c = e.clone(); c.position.set(0, 0, 0); return c; }), [parts]);
+  const wingClone = useMemo(() => (parts.wingL ? parts.wingL.clone() : null), [parts]);
 
   return (
     <group>
-      {finEvent && (
+      {finStart && (
         <group ref={finRef} visible={false}>
-          <primitive object={finClone} position={[0, 0, -L * 0.33]} />
+          <primitive object={finClone} position={[0, 0, 0]} />
         </group>
       )}
-      {engEvent && engClones.map((e, i) => (
+      {engStart && engClones.map((e, i) => (
         <group key={i} ref={(el) => { if (el) engRefs.current[i] = el; }} visible={false}>
           <primitive object={e} />
         </group>
       ))}
+      {wingStart && wingClone && (
+        <group ref={wingRef} visible={false}>
+          <primitive object={wingClone} />
+        </group>
+      )}
     </group>
   );
 }
@@ -659,7 +725,12 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     const g = parts.group;
     const y = f.alt * FT2M;
     const groundY = rec.terrainElevation * FT2M;
-    g.position.set(f.x, Math.max(y, groundY + (f.onGround || f.crashed ? parts.L * 0.052 * 2.1 : 0)), -f.y);
+    const r = parts.L * 0.052;
+    const gearH = r * 2.0;
+    const bellyH = r * 0.95;
+    const onGroundY = groundY + (f.gear ? gearH : bellyH);
+
+    g.position.set(f.x, Math.max(y, (f.onGround || f.crashed) ? onGroundY : groundY + bellyH), -f.y);
     g.rotation.set(f.pitch * D2R, -f.hdg * D2R, -f.roll * D2R, "YXZ");
     g.visible = !(f.crashed && t - (rec.crashTime ?? 0) > 0.15);
 
@@ -669,10 +740,30 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     parts.ailR.rotation.x = -f.ail * D2R; parts.ailL.rotation.x = f.ail * D2R;
     parts.flapL.rotation.x = f.flaps * D2R * 0.9; parts.flapR.rotation.x = f.flaps * D2R * 0.9;
     parts.gear.visible = f.gear;
+
+    // Spoilers deployment
+    parts.spoilers.forEach((sp) => {
+      sp.rotation.x = -f.spoilers * 48 * D2R;
+    });
+
+    // Spinners rotation
+    parts.spinners.forEach((sp, i) => {
+      sp.rotation.z += ((f.n1[i] ?? 20) * 0.08);
+    });
+
+    // Wings intactness
+    if (parts.wingL) parts.wingL.visible = f.leftWingIntact !== false;
+    if (parts.wingR) parts.wingR.visible = f.rightWingIntact !== false;
+    if (parts.ailL) parts.ailL.visible = f.leftWingIntact !== false;
+    if (parts.ailR) parts.ailR.visible = f.rightWingIntact !== false;
+    if (parts.flapL) parts.flapL.visible = f.leftWingIntact !== false;
+    if (parts.flapR) parts.flapR.visible = f.rightWingIntact !== false;
+
     const engLost = f.engineFail.every(Boolean) && !f.tailIntact;
     const burnIdx = Math.max(0, f.engineFail.findIndex(Boolean));
     parts.engines.forEach((e, i) => {
-      e.visible = !engLost;
+      const isDetached = f.engineDetached?.[i] || engLost;
+      e.visible = !isDetached;
       const fl = parts.flames[i];
       const burning = f.fire && !f.crashed && i === burnIdx;
       fl.visible = burning;
