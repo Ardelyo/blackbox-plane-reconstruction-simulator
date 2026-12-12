@@ -108,7 +108,7 @@ function nedFromBody(x: number, y: number, z: number, phi: number, theta: number
   return { n, e, d };
 }
 
-export function createInitialSimState(ac: AircraftModel, init: ScriptInitial, terrainElevFt = 0): SimState {
+export function createInitialSimState(ac: AircraftModel, init: ScriptInitial, _terrainElevFt = 0): SimState {
   const V0 = init.ias * KT2MS;
   const rho0 = airDensity(init.alt * FT2M);
   const qbar0 = 0.5 * rho0 * V0 * V0;
@@ -257,9 +257,9 @@ export function stepSim(
       noseIntact: st.noseIntact,
       cockpitIntact: st.cockpitIntact,
       fuselageIntact: st.fuselageIntact,
-      gearIntact: st.gearIntact,
+      gearIntact: { ...st.gearIntact },
       engineFail: Array(ac.engines).fill(true),
-      engineDetached: st.engineDetached,
+      engineDetached: [...st.engineDetached],
       scrapedBelly: st.scrapedBelly,
       scrapedEngines: Array(ac.engines).fill(true),
       floatingOnWater: isWater,
@@ -440,7 +440,6 @@ export function stepSim(
   if (iasKt > vmo * 1.25 && st.noseIntact) {
     st.noseIntact = false;
     addEvent(t, "RADOME SHEARED OFF - HIGH DYNAMIC PRESSURE", "warning");
-    st.masterWarning = true;
   }
   if (iasKt > vmo * 1.28 && (st.leftHStabIntact || st.rightHStabIntact)) {
     st.leftHStabIntact = false;
@@ -749,11 +748,11 @@ export function stepSim(
     noseIntact: st.noseIntact,
     cockpitIntact: st.cockpitIntact,
     fuselageIntact: st.fuselageIntact,
-    gearIntact: st.gearIntact,
+    gearIntact: { ...st.gearIntact },
     engineFail: st.failed.map((fail, i) => fail || st.engineDetached?.[i] || !st.enginesAttached || (st.crashed && i >= 0)),
-    engineDetached: st.engineDetached,
+    engineDetached: [...st.engineDetached],
     scrapedBelly: st.scrapedBelly,
-    scrapedEngines: st.scrapedEngines,
+    scrapedEngines: [...st.scrapedEngines],
     floatingOnWater: st.floatingOnWater,
     hasWaterSpray: st.hasWaterSpray,
     fire: st.fire,

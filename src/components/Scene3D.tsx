@@ -727,7 +727,7 @@ function ParticlePlanesExplosion({ rec, timeRef }: { rec: FlightRecording; timeR
   useFrame((_, delta) => {
     const t = timeRef.current;
     const mesh = meshRef.current;
-    if (!mesh) return;
+    if (!mesh || particles.current.length !== EP) return;
 
     const crashT = rec.crashTime;
     const isCatastrophic = crashT !== undefined && (sampleAt(rec, crashT).hasFireball ?? true);
@@ -1009,7 +1009,7 @@ function WaterLandingEffects({ rec, timeRef }: { rec: FlightRecording; timeRef: 
   }, [rec]);
 
   useFrame(({ clock }, delta) => {
-    if (!isOceanOrWater) return;
+    if (!isOceanOrWater || waveItems.current.length !== W_RINGS) return;
     const t = timeRef.current;
     const f = sampleAt(rec, t);
     const onWater = f.floatingOnWater || (rec.terrain === "ocean" && (f.onGround || f.crashed));
@@ -1259,7 +1259,7 @@ function DirtCrashDamageEffects({ rec, timeRef, model }: { rec: FlightRecording;
   }, [rec]);
 
   useFrame((_, delta) => {
-    if (!isLand || !crashFrame || crashT === undefined) return;
+    if (!isLand || !crashFrame || crashT === undefined || chunks.current.length !== DIRT_CHUNKS) return;
     const t = timeRef.current;
 
     // =========================================================================
@@ -1464,7 +1464,7 @@ function DirtCrashDamageEffects({ rec, timeRef, model }: { rec: FlightRecording;
       </mesh>
 
       {/* 3. REAL 3D SECONDARY IMPACT CRATERS (Wings, Engines & Tail Touchdown Sites) */}
-      {elemImpacts.map((site, i) => (
+      {elemImpacts.map((_site, i) => (
         <mesh
           key={i}
           ref={(el) => { secCraterRefs.current[i] = el; }}
@@ -1510,7 +1510,7 @@ function SeparatedParts({ rec, timeRef, model }: { rec: FlightRecording; timeRef
   const engStarts = useMemo(() => {
     return Array.from({ length: model.engines }, (_, i) => {
       const ev = rec.events.find((e) => e.text.includes(`ENGINE ${i + 1} SEPARATION`) || e.text.includes("ENGINES SHEARED") || e.text.includes("BREAKUP"));
-      if (ev) return { t: ev.t, frame: sampleAt(rec, engEv.t) };
+      if (ev) return { t: ev.t, frame: sampleAt(rec, ev.t) };
       const first = rec.frames.find((f) => f.engineDetached?.[i]);
       return first ? { t: first.t, frame: first } : null;
     });
