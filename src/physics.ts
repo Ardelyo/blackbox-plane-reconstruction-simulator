@@ -76,6 +76,7 @@ export interface SimState {
   alphaTrim: number;
   thrTrim: number;
   stallShake: number;
+  slideDistance?: number;
   groundSpeedAtTouch: number;
 }
 
@@ -231,15 +232,24 @@ export function stepSim(
     st.phi *= 0.90;
     st.theta *= 0.90;
 
-    // Progressive piece-by-piece structural breakage as wreckage skids across ground
+    // The low side contacts first. Secondary failures follow the distance
+    // travelled under load, rather than stripping every surface at once.
+    const slide = st.slideDistance = (st.slideDistance ?? 0) + ns * dt;
     if (speed > 25) {
-      st.noseIntact = false;
-      st.engineDetached = st.engineDetached.map(() => true);
-      st.leftWingIntact = false;
-      st.rightWingIntact = false;
-      st.tailIntact = false;
+      const leftFirst = st.phi < 0;
       st.gearIntact = { nose: false, left: false, right: false };
       st.scrapedBelly = true;
+      if (slide >= (st.theta < 0 ? 0 : 7)) st.noseIntact = false;
+      if (slide >= (leftFirst ? 4 : 18)) st.leftWingIntact = false;
+      if (slide >= (leftFirst ? 18 : 4)) st.rightWingIntact = false;
+      if (slide >= 26) st.tailIntact = st.rudderIntact = false;
+      if (slide >= 34) st.leftHStabIntact = st.rightHStabIntact = false;
+      if (slide >= 43 && speed > 55) st.fuselageIntact = false;
+      st.engineDetached = st.engineDetached.map((lost, i) => {
+        const station = 2 * i - (ac.engines - 1);
+        return lost || (station === 0 ? !st.fuselageIntact :
+          station < 0 ? !st.leftWingIntact : !st.rightWingIntact);
+      });
     }
 
     st.hasSparks = speed > 2.0 && !isWater;
@@ -470,29 +480,31 @@ export function stepSim(
     st.ap = false; st.at = false;
   }
   if (iasKt > vmo * 1.36 && (st.leftWingIntact || st.rightWingIntact)) {
-    if ((st.p <= 0) && st.leftWingIntact) {
+    if ((st.p <= 0 || !st.rightWingIntact) && st.leftWingIntact) {
       st.leftWingIntact = false;
       addEvent(t, "LEFT WING SPAR RUPTURE - AEROELASTIC DIVERGENCE", "warning");
     } else if (st.rightWingIntact) {
       st.rightWingIntact = false;
       addEvent(t, "RIGHT WING SPAR RUPTURE - AEROELASTIC DIVERGENCE", "warning");
     }
-    st.engineDetached = st.engineDetached.map(() => true);
-    st.enginesAttached = false;
-    addEvent(t, "ENGINES SHEARED FROM PYLONS", "warning");
     st.ap = false; st.at = false;
   }
   if (iasKt > vmo * 1.45 && st.fuselageIntact) {
     st.fuselageIntact = false;
     st.cockpitIntact = false;
-    st.crashed = true;
-    addEvent(t, "IN-FLIGHT BREAKUP - TOTAL AIRFRAME DISINTEGRATION", "warning");
+    // Keep integrating the centre section until actual ground contact.
+    st.leftWingIntact = st.rightWingIntact = false;
+    st.leftHStabIntact = st.rightHStabIntact = false;
+    st.tailIntact = st.rudderIntact = st.noseIntact = false;
+    st.enginesAttached = false;
+    st.engineDetached.fill(true);
+    addEvent(t, "IN-FLIGHT BREAKUP - AIRFRAME SEPARATION", "warning");
     st.ap = false; st.at = false;
   }
 
   // G-load fractures
   if ((nz > 4.2 || nz < -2.0) && iasKt > 200 && (st.leftWingIntact || st.rightWingIntact)) {
-    if ((st.p < 0 || wheel < 0) && st.leftWingIntact) {
+    if ((st.p < 0 || wheel < 0 || !st.rightWingIntact) && st.leftWingIntact) {
       st.leftWingIntact = false;
       addEvent(t, "LEFT WING SEPARATION - POSITIVE G STRUCTURAL OVERLOAD", "warning");
     } else if (st.rightWingIntact) {
@@ -745,6 +757,16 @@ export function stepSim(
     }
   }
 
+  // Engine numbering runs from port to starboard, including a centre engine.
+  for (let i = 0; i < ac.engines; i++) {
+    const station = 2 * i - (ac.engines - 1);
+    const offWing = station < 0 ? !st.leftWingIntact : station > 0 && !st.rightWingIntact;
+    if (offWing && !st.engineDetached[i]) {
+      st.engineDetached[i] = true;
+      addEvent(t, "ENGINE " + (i + 1) + " SEPARATION WITH WING", "warning");
+    }
+  }
+  if (st.engineDetached.every(Boolean)) st.enginesAttached = false;
   const vsOut = st.onGround ? 0 : -st.vd * M2FT * 60;
   const f: FDRFrame = {
     t: +t.toFixed(2),
@@ -1002,9 +1024,10 @@ export function buildFromFrames(json: FlightJSON): FlightRecording {
       leftHStabIntact: (k < 0.5 ? a.leftHStabIntact : b.leftHStabIntact) ?? true,
       rightHStabIntact: (k < 0.5 ? a.rightHStabIntact : b.rightHStabIntact) ?? true,
       noseIntact: (k < 0.5 ? a.noseIntact : b.noseIntact) ?? true,
-      cockpitIntact: true,
-      fuselageIntact: true,
-      gearIntact: { nose: true, left: true, right: true },
+      cockpitIntact: (k < 0.5 ? a : b).cockpitIntact ?? true,
+      fuselageIntact: (k < 0.5 ? a : b).fuselageIntact ?? true,
+      engineDetached: Array.from({length: engines}, (_, j) => (k < 0.5 ? a : b).engineDetached?.[j] === true),
+      gearIntact: { nose: true, left: true, right: true, ...(k < 0.5 ? a : b).gearIntact },
       engineFail: (k < 0.5 ? a.engineFail : b.engineFail) ?? Array(engines).fill(false),
       fire: ((k < 0.5 ? a.fire : b.fire) ?? false) || !!crashed,
       hasFireball: !!crashed && vsDefault < -1600,
@@ -1066,6 +1089,12 @@ export function sampleAt(rec: FlightRecording, t: number): FDRFrame {
   const l = (x: number, y: number) => x + (y - x) * k;
   return {
     ...(k < 0.5 ? a : b),
+    // Structural state changes on the recorded sample, never halfway to it.
+    tailIntact: a.tailIntact, rudderIntact: a.rudderIntact,
+    leftWingIntact: a.leftWingIntact, rightWingIntact: a.rightWingIntact,
+    leftHStabIntact: a.leftHStabIntact, rightHStabIntact: a.rightHStabIntact,
+    noseIntact: a.noseIntact, cockpitIntact: a.cockpitIntact, fuselageIntact: a.fuselageIntact,
+    gearIntact: a.gearIntact, engineDetached: a.engineDetached, engineFail: a.engineFail,
     t,
     x: l(a.x, b.x), y: l(a.y, b.y), alt: l(a.alt, b.alt), ias: l(a.ias, b.ias), gs: l(a.gs, b.gs), vs: l(a.vs, b.vs),
     pitch: l(a.pitch, b.pitch), roll: a.roll + angDiff(b.roll, a.roll) * k, hdg: wrap360(a.hdg + angDiff(b.hdg, a.hdg) * k),

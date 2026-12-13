@@ -493,7 +493,7 @@ export default function App() {
                 frames: simFramesRef.current.length ? simFramesRef.current : [latestFrame!],
                 duration: Math.max(1, simTimeRef.current),
                 events: [...simEventsRef.current],
-                crashTime: simStateRef.current?.crashed ? simTimeRef.current : undefined,
+                crashTime: prev.crashTime ?? (simStateRef.current?.crashed ? simTimeRef.current : undefined),
               };
             });
           }

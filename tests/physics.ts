@@ -42,3 +42,42 @@ for (let tick = 1; tick <= 4000; tick++) {
 }
 assert(airborne && transit, "Expected liftoff followed by gear retraction");
 console.log("Passed all built-in recordings and A300 takeoff");
+
+import { Quaternion, Vector3 } from "three";
+import { trajectory } from "../src/separation";
+import { sampleAt } from "../src/physics";
+
+const breakup = buildRecording(SCENARIOS.find(s => s.id === "aileron-hardover")!.json);
+const first = breakup.frames.find(f => f.leftWingIntact === false)!;
+assert(first && sampleAt(breakup, first.t - .001).leftWingIntact);
+assert.equal(sampleAt(breakup, first.t).leftWingIntact, false);
+assert(first.engineDetached?.[0]);
+assert(breakup.frames.some(f => f.leftWingIntact !== f.rightWingIntact &&
+  f.engineDetached?.some(Boolean) && !f.engineDetached.every(Boolean)));
+const normal = buildRecording(SCENARIOS.find(s => s.id === "normal-landing")!.json);
+assert(normal.frames.every(f => f.leftWingIntact && f.rightWingIntact && f.tailIntact &&
+  !f.engineDetached?.some(Boolean)));
+
+const start = { ...first, alt: 300, x: 0, y: 0, gs: 80, hdg: 90, pitch: 0, roll: 0, vs: 0 };
+const offset = new Vector3(5, 0, 0);
+const dimensions = new Vector3(6, .5, 2);
+const pose = { position: new Vector3(), rotation: new Quaternion() };
+let impacts = 0;
+const land = trajectory(start, undefined, offset, dimensions, 220, 0, "plains", 4, () => impacts++);
+land(0, pose);
+assert(pose.position.distanceTo(new Vector3(0, 91.44, 5)) < 1e-6);
+land(1.125, pose);
+const before = pose.position.clone();
+const attitude = pose.rotation.clone();
+assert(before.x > 0 && before.y < 91.44);
+land(40, pose);
+const rest = pose.position.clone();
+assert.equal(impacts, 1);
+assert(Math.abs(rest.y - .25) < .02);
+land(80, pose);
+assert(pose.position.distanceTo(rest) < 1e-6);
+land(1.125, pose);
+assert(before.distanceTo(pose.position) < 1e-6 && attitude.angleTo(pose.rotation) < 1e-6);
+const sea = trajectory(start, undefined, offset, dimensions, 220, 0, "ocean", 4);
+assert(!sea(40, pose) && sea(1, pose));
+console.log("Passed release timing, engine side, ground contact, rewind and water tests");
