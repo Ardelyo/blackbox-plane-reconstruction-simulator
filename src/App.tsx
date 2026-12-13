@@ -1,3 +1,4 @@
+import { useFlightAudio } from "./flightAudio";
 import { stallAngle } from "./physics";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Scene3D, { type ViewMode } from "./components/Scene3D";
@@ -82,13 +83,31 @@ const SIM_PRESETS: SimPreset[] = [
     description: "Gear stuck up. Fly stabilized approach, flare smoothly at 20 ft, and slide to a controlled halt with friction sparks (no explosion!).",
   },
   {
+    id: "belly-short",
+    name: "BELLY LANDING — SHORT FINAL (A320, 65 FT)",
+    aircraft: "A320",
+    terrain: "airport",
+    terrainElevation: 0,
+    initial: { alt: 65, ias: 135, hdg: 0, x: 0, y: -100, flaps: 30, gear: false, ap: false, throttle: .40, pitch: 0 },
+    description: "Short final with retracted gear. Observe the slide and surface effects.",
+  },
+  {
+    id: "ditching",
+    name: "EMERGENCY WATER LANDING (A320, 65 FT)",
+    aircraft: "A320",
+    terrain: "ocean",
+    terrainElevation: 0,
+    initial: { alt: 65, ias: 132, hdg: 15, x: 0, y: -100, flaps: 30, gear: false, ap: false, throttle: .18, pitch: 1 },
+    description: "Low approach over water. Observe the spray, wake and speed decay at contact.",
+  },
+  {
     id: "hard-landing",
-    name: "HARD LANDING & GEAR COLLAPSE (B737, 700 FT)",
+    name: "HARD LANDING & GEAR COLLAPSE (B737, 155 FT)",
     aircraft: "B737",
     terrain: "airport",
     terrainElevation: 0,
-    initial: { alt: 700, ias: 155, hdg: 0, x: 0, y: -3500, flaps: 15, gear: true, ap: false, throttle: 0.18, pitch: -1.0 },
-    description: "High descent rate (~1200 FPM). Touch down hard to trigger main gear strut collapse, engine nacelle runway scrape, and survivable rollout.",
+    initial: { alt: 155, ias: 155, hdg: 0, x: 0, y: -280, flaps: 15, gear: true, ap: false, throttle: 0.18, pitch: 0 },
+    description: "Short final at a high descent rate. Observe gear compression, collapse and rollout.",
   },
   {
     id: "overspeed-dive",
@@ -521,6 +540,7 @@ export default function App() {
     return sampleAt(rec, uiTime);
   }, [rec, uiTime]);
 
+  const sound = useFlightAudio(frame,rec,appMode === "SIMULATOR" || playing);
   const gearStatus = frame?.gear ? "DOWN" : (frame?.gearExtension ?? 0) > 0.001 ? "TRANSIT" : "UP";
   const engines = rec?.meta.engines ?? frame?.n1.length ?? 2;
   const crashDt = rec?.crashTime !== undefined ? uiTime - rec.crashTime : -1;
@@ -559,7 +579,11 @@ export default function App() {
       <div className="win-title shrink-0">
         <span className="w-3 h-3 bg-[#c0c0c0] inline-block border border-black" />
         <span className="truncate">BLACKBOX  /  Flight Analysis Workstation — {rec?.meta.title ?? "..."}</span>
-        <span className="ml-auto text-[10px] font-normal opacity-80 hidden md:inline">
+        <button type="button" className="btn95 shrink-0 !min-h-[25px] !px-2 ml-auto"
+          aria-pressed={sound.enabled} onClick={sound.toggle} title="Toggle engine, warning and surface sounds">
+          SOUND {sound.error ? "ERROR" : sound.enabled ? "ON" : "OFF"}
+        </button>
+        <span className="text-[10px] font-normal opacity-80 hidden md:inline">
           {appMode === "SIMULATOR" ? "REAL-TIME FLIGHT SIMULATOR MODE v3.0" : "FLIGHT DATA RECORDER ANIMATION SYSTEM v2.1"}
         </span>
       </div>
@@ -714,7 +738,7 @@ export default function App() {
                   </span>
                 </div>
                 <div className="absolute inset-0 top-[18px]">
-                  <Scene3D rec={rec} timeRef={timeRef} view={view} />
+                  <Scene3D rec={rec} timeRef={timeRef} view={view} showPath={appMode === "REPLAY"} />
                 </div>
 
                 <Envelope aoa={frame.aoa} limit={stallAngle(AIRCRAFT[rec.model] ?? AIRCRAFT.A300, frame.flaps)}

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { solid } from "./contact";
 import { D2R, FT2M, G, KT2MS } from "./aircraft";
 import { airDensity, isOverWater } from "./physics";
 import type { FDRFrame, TerrainType } from "./types";
@@ -89,16 +90,19 @@ export function trajectory(frame: FDRFrame, previous: FDRFrame | undefined,
     }
   }
   const identity = new THREE.Quaternion();
-  return (seconds: number, pose: Pose) => {
-    const target = Math.max(0, seconds / dt);
-    if (Math.floor(target) < tick) {
-      p.copy(p0); q.copy(q0); v.copy(v0); w.copy(w0);
-      tick = 0; settled = submerged = touched = false;
-    }
+  function reset() {
+    p.copy(p0); q.copy(q0); v.copy(v0); w.copy(w0);
+    tick = 0; settled = submerged = touched = false;
+  }
+  const state = solid(p, q, v, size, mass);
+  const sample = (seconds: number, pose: Pose) => {
+    const target = Math.max(0, seconds / dt + 1e-8);
+    if (Math.floor(target) < tick) reset();
     while (!settled && tick < Math.floor(target)) { advance(); tick++; }
     pose.position.copy(p);
     pose.rotation.copy(q);
     if (!settled) pose.position.addScaledVector(v, (target - tick) * dt);
     return !(submerged && settled);
   };
+  return Object.assign(sample, { state, reset, wake() { if (!submerged) settled = false; } });
 }

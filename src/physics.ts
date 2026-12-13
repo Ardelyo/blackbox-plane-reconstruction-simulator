@@ -782,7 +782,7 @@ export function stepSim(
     nz: st.onGround ? 1 : nz, ny, nx,
     ap: st.ap, at: st.at,
     apMode: st.ap ? "ALT HLD / HDG SEL" : "MANUAL",
-    stickShaker, gpws,
+    stickShaker: !st.onGround && stickShaker, gpws: st.onGround || st.crashed ? "" : gpws,
     masterWarning: st.fire || !st.tailIntact || !st.leftWingIntact || !st.rightWingIntact || !st.noseIntact || st.failed.some(Boolean) || st.crashed,
     tailIntact: st.tailIntact,
     rudderIntact: st.rudderIntact,

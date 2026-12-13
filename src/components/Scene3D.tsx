@@ -4,7 +4,9 @@ import * as THREE from "three";
 import { useEffect, useMemo, useRef } from "react";
 import type { AircraftModel, FDRFrame, FlightRecording, TerrainType } from "../types";
 import { AIRCRAFT, D2R, FT2M } from "../aircraft";
+import { SurfaceEffects } from "./SurfaceEffects";
 import { Atmosphere, Districts } from "./World";
+import { aboveGround, orient, resolve, solid } from "../contact";
 import { trajectory } from "../separation";
 import { isOverWater, sampleAt, shoreline } from "../physics";
 
@@ -1145,140 +1147,6 @@ function CrashEffects({ rec, timeRef, model }: { rec: FlightRecording; timeRef: 
   );
 }
 
-// ---------------- Water Landing Effects: Particles of Waves & White Foam Plumes ----------------
-const W_RINGS = 35;
-const W_FOAM = 45;
-interface WaveRingItem {
-  active: boolean;
-  x: number;
-  z: number;
-  radius: number;
-  maxRadius: number;
-  age: number;
-  life: number;
-}
-
-function WaterLandingEffects({ rec, timeRef }: { rec: FlightRecording; timeRef: React.MutableRefObject<number> }) {
-  const ringsRef = useRef<THREE.InstancedMesh>(null);
-  const foamRef = useRef<THREE.InstancedMesh>(null);
-  const waveItems = useRef<WaveRingItem[]>([]);
-  const dummy = useMemo(() => new THREE.Object3D(), []);
-  const lastEmitT = useRef(-1);
-  const groundY = rec.terrainElevation * FT2M;
-  const isOceanOrWater = rec.terrain === "ocean" || rec.terrain === "coastal";
-
-  useEffect(() => {
-    waveItems.current = Array.from({ length: W_RINGS }, () => ({
-      active: false,
-      x: 0,
-      z: 0,
-      radius: 2,
-      maxRadius: 45,
-      age: 0,
-      life: 5.5,
-    }));
-    lastEmitT.current = -1;
-  }, [rec]);
-
-  useFrame(({ clock }, delta) => {
-    if (!isOceanOrWater || waveItems.current.length !== W_RINGS) return;
-    const t = timeRef.current;
-    const f = sampleAt(rec, t);
-    const onWater = f.floatingOnWater || (rec.terrain === "ocean" && (f.onGround || f.crashed));
-
-    if (onWater && (f.gs > 1 || t < (rec.crashTime ?? 0) + 15)) {
-      if (t - lastEmitT.current > 0.18) {
-        lastEmitT.current = t;
-        for (let i = 0; i < W_RINGS; i++) {
-          const w = waveItems.current[i];
-          if (!w.active || w.age >= w.life) {
-            w.active = true;
-            w.age = 0;
-            w.life = 4.5 + Math.random() * 2.5;
-            w.x = f.x + (Math.random() - 0.5) * 6;
-            w.z = -f.y + (Math.random() - 0.5) * 6;
-            w.radius = 3 + Math.random() * 3;
-            w.maxRadius = 35 + Math.random() * 30;
-            break;
-          }
-        }
-      }
-    }
-
-    const dt = Math.min(0.08, delta);
-    const rMesh = ringsRef.current;
-    if (rMesh) {
-      for (let i = 0; i < W_RINGS; i++) {
-        const w = waveItems.current[i];
-        if (!w.active) {
-          dummy.position.set(0, -2000, 0);
-          dummy.scale.setScalar(0.0001);
-          dummy.updateMatrix();
-          rMesh.setMatrixAt(i, dummy.matrix);
-          continue;
-        }
-
-        w.age += dt;
-        if (w.age >= w.life) {
-          w.active = false;
-          continue;
-        }
-
-        const prog = w.age / w.life;
-        const curR = w.radius + (w.maxRadius - w.radius) * Math.pow(prog, 0.7);
-
-        dummy.position.set(w.x, groundY + 0.12, w.z);
-        dummy.rotation.set(-Math.PI / 2, 0, 0);
-        dummy.scale.set(curR, curR, 1);
-        dummy.updateMatrix();
-        rMesh.setMatrixAt(i, dummy.matrix);
-      }
-      rMesh.instanceMatrix.needsUpdate = true;
-    }
-
-    const fMesh = foamRef.current;
-    if (fMesh) {
-      for (let i = 0; i < W_FOAM; i++) {
-        if (!onWater) {
-          dummy.position.set(0, -2000, 0);
-          dummy.scale.setScalar(0.0001);
-          dummy.updateMatrix();
-          fMesh.setMatrixAt(i, dummy.matrix);
-        } else {
-          const hdg = f.hdg * D2R;
-          const sgn = i % 2 === 0 ? 1 : -1;
-          const lateral = sgn * (2 + (i / W_FOAM) * 12 + (Math.random() - 0.5) * 2);
-          const aft = -(i / W_FOAM) * 38;
-          const fx = f.x + Math.cos(hdg) * lateral - Math.sin(hdg) * aft;
-          const fz = -f.y + Math.sin(hdg) * lateral + Math.cos(hdg) * aft;
-          const bob = Math.sin(clock.elapsedTime * 2.4 + i) * 0.12;
-
-          dummy.position.set(fx, groundY + 0.15 + bob, fz);
-          dummy.rotation.set(-Math.PI / 2, 0, (i * 1.3) % (Math.PI * 2));
-          dummy.scale.set(2.5 + (i / W_FOAM) * 3.5, 2.5 + (i / W_FOAM) * 3.5, 1);
-          dummy.updateMatrix();
-          fMesh.setMatrixAt(i, dummy.matrix);
-        }
-      }
-      fMesh.instanceMatrix.needsUpdate = true;
-    }
-  });
-
-  if (!isOceanOrWater) return null;
-  return (
-    <group>
-      <instancedMesh ref={ringsRef} args={[undefined, undefined, W_RINGS]}>
-        <ringGeometry args={[0.93, 1.0, 36]} />
-        <meshBasicMaterial color="#e2f6ff" transparent opacity={0.65} depthWrite={false} blending={THREE.AdditiveBlending} side={THREE.DoubleSide} />
-      </instancedMesh>
-      <instancedMesh ref={foamRef} args={[undefined, undefined, W_FOAM]}>
-        <circleGeometry args={[1, 12]} />
-        <meshBasicMaterial color="#f8fcff" transparent opacity={0.75} depthWrite={false} side={THREE.DoubleSide} />
-      </instancedMesh>
-    </group>
-  );
-}
-
 // ---------------- Real 3D Volumetric Dirt Damage: Physically Timed & Attitude Oriented ----------------
 const DIRT_CHUNKS = 110;
 const DIRT_SLABS = 60;
@@ -1581,13 +1449,29 @@ function createSeparation(parts: AircraftParts, model: AircraftModel) {
   const scene = new THREE.Group();
   const dent = createVolumetricCraterGeo(1, 1.16, .14, .09, 0, 0, 18);
   const soil = new THREE.MeshLambertMaterial({ color: "#473422", side: THREE.DoubleSide });
+  type Moving = { move: ReturnType<typeof trajectory>; start: number; pose: { position: THREE.Vector3; rotation: THREE.Quaternion }; body: THREE.Group };
+  const moving: Moving[] = [];
+  let lastTick = -1;
+  const hull = solid(new THREE.Vector3(), new THREE.Quaternion(), new THREE.Vector3(),
+    new THREE.Vector3(parts.L*.104,parts.L*.104,parts.L*.62),0);
   const tracks: Array<(rec: FlightRecording, frame: FDRFrame, t: number) => void> = [];
+  const attached: { local: THREE.Vector3; box: ReturnType<typeof solid>; lost: (f: FDRFrame)=>boolean }[] = [];
   const detached = new Set<THREE.Object3D>(parts.flames);
   const scale = model.mass / 100000;
   type Lost = (f: FDRFrame) => boolean;
   function add(node: THREE.Object3D, lost: Lost, mass: number, deflect?: (f: FDRFrame) => number) {
     const index = tracks.length;
     detached.add(node);
+    // Static proxies for surviving assemblies use the same aircraft-local
+    // coordinate system as the released bodies. Skip nested control surfaces.
+    if (mass>=780) {
+      const copy = node.clone();
+      for (const child of [...copy.children]) if (!child.visible) copy.remove(child);
+      const bounds = new THREE.Box3().setFromObject(copy,true);
+      const size = bounds.getSize(new THREE.Vector3());
+      attached.push({local:bounds.getCenter(new THREE.Vector3()), lost,
+        box:solid(new THREE.Vector3(),new THREE.Quaternion(),hull.v,size,0)});
+    }
     const mark = new THREE.Mesh(dent, soil);
     mark.visible = false;
     let landTime = Infinity;
@@ -1625,8 +1509,9 @@ function createSeparation(parts: AircraftParts, model: AircraftModel) {
             mark.position.set(at.x, rec.terrainElevation * FT2M + .03, at.z);
             mark.scale.setScalar(clamp(Math.cbrt(mass * scale * speed * speed / 80000), .4, 8));
           });
+        moving.push({move, start:release.t, pose, body});
       }
-      body.visible = move(Math.max(0, t - release.t), pose);
+      body.visible = true;
       mark.visible = t >= landTime;
     });
   }
@@ -1650,6 +1535,65 @@ function createSeparation(parts: AircraftParts, model: AircraftModel) {
   parts.engines.forEach((engine,i) => add(engine, f => f.engineDetached?.[i] === true, 3400));
   return { scene, dispose() { dent.dispose(); soil.dispose(); }, update(rec: FlightRecording, frame: FDRFrame, t: number) {
     for (const track of tracks) track(rec, frame, t);
+    if (!moving.length) return;
+    const end = Math.floor(t*60 + 1e-6);
+    const start = Math.min(...moving.map(m=>Math.round(m.start*60)));
+    if (lastTick > end || lastTick < 0) {
+      for (const entry of moving) entry.move.reset();
+      lastTick = start-1;
+    }
+    const ground = rec.terrainElevation * FT2M;
+    const active: Moving[] = [];
+    for (let n=Math.max(lastTick+1,start); n<=end; n++) {
+      const at = n / 60;
+      const f = sampleAt(rec,at);
+      hull.previous.copy(hull.p);
+      hull.p.set(f.x, Math.max(ground+hull.half.y, f.alt*FT2M), -f.y);
+      hull.q.setFromEuler(new THREE.Euler(f.pitch*D2R,-f.hdg*D2R,-f.roll*D2R,"YXZ"));
+      hull.v.set(Math.sin(f.hdg*D2R)*f.gs*.514444,f.vs*FT2M/60,-Math.cos(f.hdg*D2R)*f.gs*.514444);
+      if (n===start) hull.previous.copy(hull.p);
+      orient(hull);
+      const fixed = [hull];
+      for (const proxy of attached) {
+        if (proxy.lost(f)) continue;
+        proxy.box.previous.copy(proxy.box.p);
+        proxy.box.p.copy(proxy.local).applyQuaternion(hull.q).add(hull.p);
+        proxy.box.q.copy(hull.q);
+        if (n===start) proxy.box.previous.copy(proxy.box.p);
+        orient(proxy.box);
+        fixed.push(proxy.box);
+      }
+      active.length=0;
+      for (const m of moving) {
+        m.move.state.previous.copy(m.move.state.p);
+        if (at+1e-7 < m.start || !m.move(at-m.start,m.pose)) continue;
+        if (at-m.start<1e-6) m.move.state.previous.copy(m.move.state.p);
+        orient(m.move.state);
+        active.push(m);
+      }
+      for (let pass=0;pass<5;pass++) {
+        let hit = false;
+        for (let i=0;i<active.length;i++) {
+          const a = active[i].move;
+          for (let j=0;j<i;j++) {
+            const b = active[j].move;
+            if (resolve(a.state,b.state,pass===0 && at>active[i].start && at>active[j].start)) { a.wake(); b.wake(); hit = true; }
+          }
+          for (const part of fixed) if (resolve(a.state,part,pass===0 && at>active[i].start)) { a.wake(); hit = true; }
+          const p = a.state.p;
+          if (!isOverWater(p.x,-p.z,rec.terrain)) {
+            const paved = rec.terrain === "airport" && Math.abs(p.x)<30 && p.z<=0 && p.z>=-3200;
+            aboveGround(a.state, ground+(paved ? .52 : 0));
+          }
+        }
+        if (!hit) break;
+      }
+    }
+    lastTick = end;
+    for (const m of moving) {
+      if (!m.body.visible) continue;
+      m.body.visible = m.move(Math.max(0,end/60-m.start),m.pose);
+    }
   }};
 }
 
@@ -1677,13 +1621,9 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
   const lastMousePos = useRef({ x: 0, y: 0 });
 
   const smokeTrail = useRef<THREE.InstancedMesh>(null);
-  const sparksTrail = useRef<THREE.InstancedMesh>(null);
-  const waterSprayTrail = useRef<THREE.InstancedMesh>(null);
   const trailPts = useRef<{ x: number; y: number; z: number; t: number }[]>([]);
   const dummy = useMemo(() => new THREE.Object3D(), []);
   const TR = 80;
-  const SP = 50;
-  const WS = 60;
   const lastT = useRef(-1);
 
   const towerPos = useMemo(() => {
@@ -1865,53 +1805,25 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
       }
     });
 
+    // Use transformed mesh vertices near touchdown. A centre-height clamp
+    // misses banked wingtips, lowered engines and the tips of folded struts.
+    if (posY-groundY < model.span && !isOverWater(f.x,f.y,rec.terrain)) {
+      g.updateMatrixWorld(true);
+      let bottom = Infinity;
+      g.traverseVisible(obj => {
+        if (!(obj instanceof THREE.Mesh) || obj instanceof THREE.InstancedMesh || parts.flames.includes(obj)) return;
+        const m = obj.matrixWorld.elements;
+        const a = obj.geometry.getAttribute("position");
+        for (let j=0;j<a.count;j++) {
+          bottom = Math.min(bottom,m[1]*a.getX(j)+m[5]*a.getY(j)+m[9]*a.getZ(j)+m[13]);
+        }
+      });
+      const runway = rec.terrain === "airport" && Math.abs(f.x)<30 && f.y>=0 && f.y<=3200;
+      const correction = groundY+(runway ? .52 : .015)-bottom;
+      g.position.y += f.onGround || f.crashed ? correction : Math.max(0,correction);
+      g.updateMatrixWorld(true);
+    }
     separation.update(rec, f, t);
-    const spMesh = sparksTrail.current;
-    if (spMesh) {
-      const isWater = f.floatingOnWater || rec.terrain === "ocean";
-      const sparking = (!isWater && (f.hasSparks || (f.onGround && !hasWorkingGear && f.gs > 5)));
-      for (let i = 0; i < SP; i++) {
-        if (!sparking) {
-          dummy.scale.setScalar(0.0001);
-          dummy.position.set(0, -1000, 0);
-        } else {
-          const hdg = f.hdg * D2R;
-          const aftX = -Math.sin(hdg) * (i * 0.4 + (Math.random() - 0.5) * 4);
-          const aftZ = Math.cos(hdg) * (i * 0.4 + (Math.random() - 0.5) * 4);
-          const lateral = (Math.random() - 0.5) * 3.5;
-          dummy.position.set(f.x + aftX + lateral, groundY + 0.2 + Math.random() * 0.8, -f.y + aftZ);
-          dummy.scale.setScalar(0.2 + Math.random() * 0.6);
-        }
-        dummy.updateMatrix();
-        spMesh.setMatrixAt(i, dummy.matrix);
-      }
-      spMesh.instanceMatrix.needsUpdate = true;
-    }
-
-    const wsMesh = waterSprayTrail.current;
-    if (wsMesh) {
-      const spraying = (f.hasWaterSpray || (f.onGround && (f.floatingOnWater || rec.terrain === "ocean") && f.gs > 4));
-      for (let i = 0; i < WS; i++) {
-        if (!spraying) {
-          dummy.scale.setScalar(0.0001);
-          dummy.position.set(0, -1000, 0);
-        } else {
-          const hdg = f.hdg * D2R;
-          const sgn = i % 2 === 0 ? 1 : -1;
-          const lateral = sgn * (4 + (i / WS) * 16 + (Math.random() - 0.5) * 3);
-          const aft = -(i / WS) * 22;
-          const sprayX = f.x + Math.cos(hdg) * lateral - Math.sin(hdg) * aft;
-          const sprayZ = -f.y + Math.sin(hdg) * lateral + Math.cos(hdg) * aft;
-          const sprayY = groundY + 0.5 + Math.random() * 4.5 * Math.min(1, f.gs / 60);
-          dummy.position.set(sprayX, sprayY, sprayZ);
-          dummy.scale.setScalar(1.5 + (i / WS) * 4.0);
-        }
-        dummy.updateMatrix();
-        wsMesh.setMatrixAt(i, dummy.matrix);
-      }
-      wsMesh.instanceMatrix.needsUpdate = true;
-    }
-
     const sm = smokeTrail.current;
     if (sm) {
       const burning = f.fire && !f.crashed && burnIdx >= 0;
@@ -2087,14 +1999,6 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
         <sphereGeometry args={[1, 6, 5]} />
         <meshLambertMaterial color="#333" transparent opacity={0.55} depthWrite={false} />
       </instancedMesh>
-      <instancedMesh ref={sparksTrail} args={[undefined, undefined, SP]}>
-        <sphereGeometry args={[0.3, 6, 6]} />
-        <meshBasicMaterial color="#ffea55" transparent opacity={0.9} depthWrite={false} />
-      </instancedMesh>
-      <instancedMesh ref={waterSprayTrail} args={[undefined, undefined, WS]}>
-        <sphereGeometry args={[1.5, 6, 6]} />
-        <meshLambertMaterial color="#d8efff" transparent opacity={0.65} depthWrite={false} />
-      </instancedMesh>
     </>
   );
 }
@@ -2131,7 +2035,7 @@ function SceneSetup({ rec }: { rec: FlightRecording }) {
   return null;
 }
 
-export default function Scene3D({ rec, timeRef, view }: { rec: FlightRecording; timeRef: React.MutableRefObject<number>; view: ViewMode }) {
+export default function Scene3D({ rec, timeRef, view, showPath }: { rec: FlightRecording; timeRef: React.MutableRefObject<number>; view: ViewMode; showPath: boolean }) {
   const model = useMemo(() => AIRCRAFT[rec.model] ?? AIRCRAFT.A300, [rec]);
   const isNight = rec.meta.startTimeUTC ? parseInt(rec.meta.startTimeUTC.slice(0, 2), 10) >= 21 || parseInt(rec.meta.startTimeUTC.slice(0, 2), 10) < 5 : false;
   return (
@@ -2148,11 +2052,11 @@ export default function Scene3D({ rec, timeRef, view }: { rec: FlightRecording; 
       <directionalLight position={[4900, 3800, -7800]} color="#fff1d7" intensity={isNight ? 0.5 : 2.25} />
       <hemisphereLight args={["#bcd9ff", "#817a69", isNight ? 0.2 : 0.95]} />
       <Terrain type={rec.terrain} elevM={rec.terrainElevation * FT2M} rec={rec} />
-      <FlightPath rec={rec} />
+      {showPath && <FlightPath rec={rec} />}
       <AircraftAndCamera rec={rec} timeRef={timeRef} model={model} view={view} />
       <ParticlePlanesExplosion rec={rec} timeRef={timeRef} />
       <CrashEffects rec={rec} timeRef={timeRef} model={model} />
-      <WaterLandingEffects rec={rec} timeRef={timeRef} />
+      <SurfaceEffects rec={rec} timeRef={timeRef} span={model.span} />
       <DirtCrashDamageEffects rec={rec} timeRef={timeRef} model={model} />
     </Canvas>
   );

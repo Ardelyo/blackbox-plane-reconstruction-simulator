@@ -81,3 +81,34 @@ assert(before.distanceTo(pose.position) < 1e-6 && attitude.angleTo(pose.rotation
 const sea = trajectory(start, undefined, offset, dimensions, 220, 0, "ocean", 4);
 assert(!sea(40, pose) && sea(1, pose));
 console.log("Passed release timing, engine side, ground contact, rewind and water tests");
+
+import { aboveGround, orient, resolve, solid } from "../src/contact";
+const fuselage = solid(new Vector3(),new Quaternion(),new Vector3(),new Vector3(4,4,20),0);
+const fragment = solid(new Vector3(2.1,0,0),new Quaternion().setFromAxisAngle(new Vector3(0,0,1),.6),
+  new Vector3(-12,0,0),new Vector3(2,1,4),80);
+orient(fuselage);
+orient(fragment);
+assert(resolve(fuselage,fragment));
+assert(fragment.v.x>0 && fuselage.p.length()===0);
+assert(!resolve(fuselage,fragment));
+aboveGround(fragment,0);
+assert(fragment.p.y>.5);
+const other = solid(fragment.p.clone().add(new Vector3(.3,0,0)),new Quaternion(),new Vector3(),new Vector3(1,1,1),20);
+orient(other);
+const momentum=fragment.v.clone().multiplyScalar(80);
+assert(resolve(fragment,other));
+assert(!resolve(fragment,other));
+assert(momentum.distanceTo(fragment.v.clone().multiplyScalar(80).addScaledVector(other.v,20))<1e-6);
+console.log("Passed rotated contact, floor, mass and momentum checks");
+
+const wall=solid(new Vector3(),new Quaternion(),new Vector3(),new Vector3(.1,5,5),0);
+const panel=solid(new Vector3(-3,0,0),new Quaternion(),new Vector3(360,0,0),new Vector3(.15,1,1),50);
+orient(wall);
+orient(panel);
+panel.p.x=3;
+assert(resolve(panel,wall,true));
+assert(panel.p.x<-.125 && panel.v.x<0);
+panel.previous.set(-3,6,0);
+panel.p.set(3,6,0);
+assert(!resolve(panel,wall,true));
+console.log("Passed high-speed crossing and near-miss checks");
