@@ -4,7 +4,8 @@ import * as THREE from "three";
 import { useEffect, useMemo, useRef } from "react";
 import type { AircraftModel, FDRFrame, FlightRecording, TerrainType } from "../types";
 import { AIRCRAFT, D2R, FT2M } from "../aircraft";
-import { sampleAt } from "../physics";
+import { Atmosphere, Districts } from "./World";
+import { sampleAt, shoreline } from "../physics";
 
 export type ViewMode = "CHASE" | "COCKPIT" | "TAIL_CAM" | "WING_CAM" | "SIDE" | "TOWER" | "CINEMATIC" | "FREE";
 
@@ -198,7 +199,7 @@ export function buildAircraft(model: AircraftModel): AircraftParts {
   const r = L * 0.052;
   const span = model.span;
   const group = new THREE.Group();
-  const matFus = new THREE.MeshLambertMaterial({ color: model.livery.fuselage });
+  const matFus = new THREE.MeshPhongMaterial({ color: model.livery.fuselage, specular: "#505861", shininess: 38 });
   const matTail = new THREE.MeshLambertMaterial({ color: model.livery.tail, side: THREE.DoubleSide });
   const matStripe = new THREE.MeshLambertMaterial({ color: model.livery.stripe });
   const matDark = new THREE.MeshLambertMaterial({ color: "#1a1f2a" });
@@ -208,23 +209,63 @@ export function buildAircraft(model: AircraftModel): AircraftParts {
 
   // 1. Nose & Radome Section
   const noseGroup = new THREE.Group();
-  const nose = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.18, r, L * 0.15, 20), matFus);
+  const profile = [[1,0],[.99,.027],[.95,.052],[.86,.079],[.71,.107],[.52,.133],[.31,.15],[.12,.158],[0,.16]];
+  const nose = new THREE.Mesh(new THREE.LatheGeometry(
+    profile.map(([radius, station]) => new THREE.Vector2(radius*r,station*L)),32),matFus);
   nose.rotation.x = -Math.PI / 2;
-  nose.position.z = -(L * 0.31 + L * 0.075);
+  nose.position.z = -L * .31;
   noseGroup.add(nose);
-
-  const noseCap = new THREE.Mesh(new THREE.SphereGeometry(r * 0.2, 10, 10), matDark);
-  noseCap.position.z = -(L * 0.31 + L * 0.15);
-  noseGroup.add(noseCap);
+  const cockpit = new THREE.Mesh(new THREE.SphereGeometry(1,32,16),matDark);
+  cockpit.scale.set(.81*r,.22*r,.055*L);
+  cockpit.position.set(0,.42*r,-.389*L);
+  noseGroup.add(cockpit);
   group.add(noseGroup);
-
-  // 2. Cockpit Windows
-  const cockpit = new THREE.Mesh(new THREE.BoxGeometry(r * 1.7, r * 0.32, r * 0.9), matDark);
-  cockpit.position.set(0, r * 0.42, -(L * 0.31 + L * 0.07));
-  group.add(cockpit);
+  if(model.key === "B747"){
+    const upper = new THREE.Mesh(new THREE.SphereGeometry(1,28,16),matFus);
+    upper.scale.set(.81*r,.64*r,.192*L);
+    upper.position.set(0,.73*r,-.224*L);
+    group.add(upper);
+  }
 
   // 3. Center Fuselage
-  const fus = new THREE.Mesh(new THREE.CylinderGeometry(r, r, L * 0.62, 20), matFus);
+  // Wrap the markings around the barrel, with upright text on each side.
+  const paint = document.createElement("canvas");
+  paint.width = 1024;
+  paint.height = 2048;
+  const ink = paint.getContext("2d")!;
+  ink.fillStyle = model.livery.fuselage;
+  ink.fillRect(0,0,1024,2048);
+  for(const side of [-1,1]){
+    ink.save();
+    ink.translate(side > 0 ? 256 : 768,1024);
+    ink.rotate(-side*Math.PI/2);
+    ink.fillStyle = model.livery.stripe;
+    ink.fillRect(-1024,0,2048,32);
+    ink.fillStyle = "#213654";
+    ink.fillRect(-1024,37,2048,6);
+    ink.font = "bold italic 48px Arial";
+    ink.fillText("BLACKBOX",side>0 ? 480 : -765,-89);
+    ink.font = "bold 31px monospace";
+    ink.fillText(model.key,side>0 ? -756 : 660,-91);
+    for(const pos of [-864,864]){
+      ink.fillStyle = model.livery.fuselage;
+      ink.strokeStyle = "#516071";
+      ink.lineWidth = 5;
+      ink.beginPath();
+      ink.roundRect(pos-35,-102,70,180,13);
+      ink.fill();
+      ink.stroke();
+      ink.fillStyle = "#233348";
+      ink.fillRect(pos-12,-30,24,6);
+    }
+    ink.restore();
+  }
+  const skin = matFus.clone();
+  skin.color.set("#ffffff");
+  skin.map = new THREE.CanvasTexture(paint);
+  skin.map.colorSpace = THREE.SRGBColorSpace;
+  skin.map.anisotropy = 4;
+  const fus = new THREE.Mesh(new THREE.CylinderGeometry(r, r, L * 0.62, 32), skin);
   fus.rotation.x = -Math.PI / 2;
   group.add(fus);
 
@@ -239,9 +280,6 @@ export function buildAircraft(model: AircraftModel): AircraftParts {
         .setPosition(sgn * r * 0.94, r * 0.32, z));
     }
     windows.add(win);
-    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.12, r * 0.28, L * 0.62), matStripe);
-    stripe.position.set(sgn * r * 0.995, -r * 0.05, 0);
-    windows.add(stripe);
   }
   group.add(windows);
 
@@ -384,9 +422,14 @@ export function buildAircraft(model: AircraftModel): AircraftParts {
   finMesh.position.set(0, r * 0.8, 0);
   fin.add(finMesh);
 
-  const band = new THREE.Mesh(new THREE.BoxGeometry(r * 0.2, fh * 0.5, fcr * 0.25), matStripe);
-  band.position.set(0, r * 0.8 + fh * 0.5, fRootZ + fsweep * 0.5 + fcr * 0.4);
-  fin.add(band);
+  for (const side of [-1,1]) {
+    for(let j=0;j<3;j++){
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(.025*r,fh*.077,fcr*(.45-.075*j)),
+        model.livery.tail === model.livery.stripe ? matFus : matStripe);
+      bar.position.set(side*.09*r, r*.8 + fh*(.36+.13*j), fRootZ+fcr*(.59+.064*j));
+      fin.add(bar);
+    }
+  }
 
   const rudGeo = new THREE.BoxGeometry(r * 0.12, fh * 0.85, fcr * 0.3);
   rudGeo.translate(0, fh * 0.45, fcr * 0.15);
@@ -412,7 +455,26 @@ export function buildAircraft(model: AircraftModel): AircraftParts {
 
     const spinner = new THREE.Mesh(new THREE.ConeGeometry(er * 0.28, er * 0.5, 12), matDark);
     spinner.rotation.x = -Math.PI / 2; spinner.position.z = -el / 2 + 0.1; g.add(spinner);
-    spinners.push(spinner);
+    // Fan disk and raised metallic intake lip.
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(er*.86,er*.073,8,32),matWing);
+    rim.position.z = -el/2-.17;
+    g.add(rim);
+    const rotor = new THREE.Mesh(new THREE.CircleGeometry(er*.79,32),matDark);
+    rotor.rotation.y = Math.PI;
+    rotor.position.z = -el/2-.26;
+    const blades = new THREE.InstancedMesh(new THREE.BoxGeometry(er*.082,er*.54,.035),matCtrl,18);
+    for(let j=0;j<18;j++){
+      blades.setMatrixAt(j,new THREE.Matrix4().makeRotationZ(j*Math.PI/9)
+        .multiply(new THREE.Matrix4().makeTranslation(0,er*.47,.035))
+        .multiply(new THREE.Matrix4().makeRotationZ(.26)));
+    }
+    rotor.add(blades);
+    g.add(rotor);
+    spinners.push(rotor);
+    const exhaust = new THREE.Mesh(new THREE.CylinderGeometry(er*.74,er*.58,el*.27,24),matDark);
+    exhaust.rotation.x = -Math.PI/2;
+    exhaust.position.z = el*.57;
+    g.add(exhaust);
 
     const pylon = new THREE.Mesh(new THREE.BoxGeometry(er * 0.3, er * 1.1, el * 0.6), matFus);
     pylon.position.set(0, er * 0.9, el * 0.05); g.add(pylon);
@@ -441,13 +503,22 @@ export function buildAircraft(model: AircraftModel): AircraftParts {
   }
 
   // 10. Landing Gears (Nose, Left Main, Right Main independent groups)
-  const wheelGeo = new THREE.CylinderGeometry(r * 0.28, r * 0.28, r * 0.3, 10);
-  const strut = new THREE.CylinderGeometry(r * 0.08, r * 0.08, r * 1.3, 6);
-
+  const tire = new THREE.CylinderGeometry(r*.24,r*.24,r*.16,20);
+  const hub = new THREE.CylinderGeometry(r*.125,r*.125,r*.18,14);
   const createGearAssembly = (x: number, z: number) => {
     const g = new THREE.Group();
-    const s = new THREE.Mesh(strut, matDark); s.position.set(x, -r * 1.4, z); g.add(s);
-    const w = new THREE.Mesh(wheelGeo, matDark); w.rotation.z = Math.PI / 2; w.position.set(x, -r * 2.0, z); g.add(w);
+    g.position.set(x,-r*.72,z);
+    const reach = model.span*.104-r*.96;
+    const strut = new THREE.Mesh(new THREE.CylinderGeometry(r*.052,r*.067,reach,10),matWing);
+    strut.position.y = -reach/2;
+    g.add(strut);
+    for(const side of [-1,1]){
+      for(const wheel of [new THREE.Mesh(tire,matDark),new THREE.Mesh(hub,matCtrl)]){
+        wheel.rotation.z = Math.PI/2;
+        wheel.position.set(side*r*.13,-reach,0);
+        g.add(wheel);
+      }
+    }
     return g;
   };
 
@@ -547,7 +618,7 @@ function makeTerrainTexture(type: TerrainType, seed = 7): THREE.CanvasTexture {
     const pts: [number, number][] = [];
     for (let i = 0; i <= 80; i++) {
       const wx = -WORLD / 2 + (i / 80) * WORLD;
-      const wy = -14000 - wx + Math.sin(wx / 2100) * 900 + Math.sin(wx / 610) * 260;
+      const wy = shoreline(wx);
       pts.push([wx, wy]);
     }
     const [sx, sy] = toC(pts[0][0], pts[0][1]);
@@ -564,15 +635,9 @@ function makeTerrainTexture(type: TerrainType, seed = 7): THREE.CanvasTexture {
     ctx.fillStyle = "#237f86";
     ctx.beginPath();
     const [bx, by] = toC(16000, 17000);
-    ctx.ellipse(bx, by, 4500 / mPerPx, 2600 / mPerPx, 0.6, 0, Math.PI * 2); ctx.fill();
+    ctx.ellipse(bx, by, 4500 / mPerPx, 4500 / mPerPx, 0.6, 0, Math.PI * 2); ctx.fill();
   } else if (type === "ocean") {
     drawWater(0, 0, N, N);
-    for (let i = 0; i < 4; i++) {
-      ctx.fillStyle = "#6f9b4a";
-      const [cx, cy] = toC((rnd() - 0.5) * 40000, (rnd() - 0.5) * 40000);
-      ctx.beginPath(); ctx.ellipse(cx, cy, 20 + rnd() * 60, 10 + rnd() * 40, rnd() * 3, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = "#e8dfae"; ctx.lineWidth = 2; ctx.stroke();
-    }
   } else if (type === "mountain") {
     ctx.fillStyle = "#6f7358"; ctx.fillRect(0, 0, N, N);
     const cols = ["#7a7b5c", "#6b6d4f", "#8b8768", "#5e6a48", "#95917a", "#4f5d3f"];
@@ -598,6 +663,39 @@ function makeTerrainTexture(type: TerrainType, seed = 7): THREE.CanvasTexture {
 
 // ---------------- Scene pieces ----------------
 function Terrain({ type, elevM, rec }: { type: TerrainType; elevM: number; rec: FlightRecording }) {
+  const detail = useMemo(() => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 1024;
+    const ctx = c.getContext("2d")!;
+    const rand = mulberry32(317);
+    ctx.fillStyle = "#e4e4e4";
+    ctx.fillRect(0,0,1024,1024);
+    for(let y=0; y<1024; y+=128){
+      for(let x=0; x<1024; x+=128){
+        ctx.save();
+        ctx.translate(x+64,y+64);
+        if(rand()>.5) ctx.rotate(Math.PI/2);
+        const shade = Math.floor(205+rand()*50);
+        ctx.fillStyle = "rgb("+shade+","+shade+","+shade+")";
+        ctx.fillRect(-64,-64,128,128);
+        ctx.fillStyle = "#17291520";
+        for(let i=-64;i<64;i+=4) ctx.fillRect(i,-64,1,128);
+        ctx.fillStyle = "#25302155";
+        ctx.fillRect(-64,-64,2,128);
+        ctx.fillRect(-64,-64,128,1);
+        ctx.restore();
+      }
+    }
+    for(let i=0;i<64000;i++){
+      ctx.fillStyle = rand()<.5 ? "#ffffff30" : "#22332230";
+      ctx.fillRect(rand()*1024,rand()*1024,2,2);
+    }
+    const map = new THREE.CanvasTexture(c);
+    map.wrapS = map.wrapT = THREE.RepeatWrapping;
+    map.anisotropy = 4;
+    return map;
+  },[]);
+  useEffect(()=>()=>detail.dispose(),[detail]);
   const tex = useMemo(() => makeTerrainTexture(type), [type]);
   useEffect(() => () => tex.dispose(), [tex]);
 
@@ -623,7 +721,16 @@ function Terrain({ type, elevM, rec }: { type: TerrainType; elevM: number; rec: 
     <group>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, elevM, 0]} receiveShadow>
         <planeGeometry args={[WORLD, WORLD]} />
-        <meshLambertMaterial map={tex} />
+        <meshLambertMaterial map={tex} onBeforeCompile={shader => {
+          shader.uniforms.surface = { value:detail };
+          shader.fragmentShader = "uniform sampler2D surface;\n"+shader.fragmentShader.replace(
+            "#include <map_fragment>",
+            `#include <map_fragment>
+            float land = smoothstep(-0.02,0.04,diffuseColor.g-diffuseColor.b);
+            float rows = texture2D(surface,vMapUv*35.).r;
+            diffuseColor.rgb *= mix(1., .28 + rows*.84,land);`
+          );
+        }} />
       </mesh>
       {peaks.map((p, i) => (
         <group key={i} position={[p.x, elevM, p.z]}>
@@ -1720,6 +1827,10 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
   onCamInfo?: (dist: number) => void;
 }) {
   const parts = useMemo(() => buildAircraft(model), [model]);
+  useEffect(() => () => {
+    const material = parts.fus.material;
+    if(material instanceof THREE.MeshPhongMaterial) material.map?.dispose();
+  }, [parts]);
   const { camera, gl } = useThree();
   const camPos = useRef(new THREE.Vector3());
   const camTarget = useRef(new THREE.Vector3());
@@ -1786,14 +1897,38 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     trailPts.current = [];
     if (view === "CHASE") {
       orbitYaw.current = 0;
-      orbitPitch.current = 0.2;
+      orbitPitch.current = 0.085;
       orbitDist.current = 1.0;
     } else if (view === "FREE") {
       orbitDist.current = 1.2;
     }
-  }, [rec, view]);
+  }, [rec.meta, view]);
 
-  useFrame(({ clock }) => {
+  const shadow = useRef<THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>>(null);
+  const silhouette = useMemo(() => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 256;
+    const ctx = c.getContext("2d")!;
+    ctx.filter = "blur(3px)";
+    ctx.fillStyle = "#101922";
+    ctx.beginPath();
+    ctx.ellipse(128,128,12,119,0,0,2*Math.PI);
+    ctx.fill();
+    for (const sign of [-1,1]) {
+      ctx.save();
+      ctx.translate(128,0);
+      ctx.scale(sign,1);
+      ctx.beginPath();
+      ctx.moveTo(0,87); ctx.lineTo(124,145); ctx.lineTo(124,158); ctx.lineTo(0,133);
+      ctx.moveTo(0,200); ctx.lineTo(54,233); ctx.lineTo(54,241); ctx.lineTo(0,228);
+      ctx.fill();
+      ctx.restore();
+    }
+    return new THREE.CanvasTexture(c);
+  },[]);
+  useEffect(()=>()=>silhouette.dispose(),[silhouette]);
+  const cameraTime = useRef(-1);
+  useFrame(({ clock }, delta) => {
     const t = timeRef.current;
     const f = sampleAt(rec, t);
     const g = parts.group;
@@ -1802,7 +1937,7 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     const r = parts.L * 0.052;
 
     const hasWorkingGear = f.gear && ((f.gearIntact?.left ?? true) || (f.gearIntact?.right ?? true));
-    const gearH = r * 2.0;
+    const gearH = model.span * 0.104;
     const bellyH = r * 0.95;
     const onGroundY = groundY + (hasWorkingGear ? gearH : bellyH);
 
@@ -1812,6 +1947,15 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
       posY += Math.sin(clock.elapsedTime * 2.2) * 0.22;
     }
     g.position.set(f.x, posY, -f.y);
+    if(shadow.current){
+      const h = posY-groundY;
+      const shade = shadow.current;
+      shade.visible = h < 300 && !f.crashed;
+      shade.material.opacity = .52 * Math.exp(-h/95);
+      shade.position.set(f.x-h*1.29, groundY+(rec.terrain === "airport" ? .62 : .15), -f.y+h*2.05);
+      shade.rotation.set(-Math.PI/2,-f.hdg*D2R,0,"YXZ");
+      shade.scale.set(model.span*Math.max(.16,Math.abs(Math.cos(f.roll*D2R))),parts.L,1);
+    }
 
     let rollTilt = 0;
     if (f.onGround) {
@@ -1832,7 +1976,7 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
 
     g.visible = true;
 
-    parts.noseGroup.visible = f.noseIntact !== false;
+    parts.noseGroup.visible = view !== "COCKPIT" && f.noseIntact !== false;
     parts.fin.visible = f.tailIntact !== false;
     parts.rudder.visible = f.tailIntact !== false && (f.rudderIntact !== false);
     parts.wingL.visible = f.leftWingIntact !== false;
@@ -1846,25 +1990,12 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     parts.elevL.visible = f.leftHStabIntact !== false;
     parts.elevR.visible = f.rightHStabIntact !== false;
 
-    parts.gearNose.visible = f.gear && (f.gearIntact?.nose !== false);
-    parts.gearLeft.visible = f.gear && (f.gearIntact?.left !== false);
-    parts.gearRight.visible = f.gear && (f.gearIntact?.right !== false);
-
-    if (f.gearIntact?.left === false) {
-      parts.gearLeft.visible = true;
-      parts.gearLeft.rotation.z = -0.6;
-      parts.gearLeft.position.y = -r * 0.7;
-    }
-    if (f.gearIntact?.right === false) {
-      parts.gearRight.visible = true;
-      parts.gearRight.rotation.z = 0.6;
-      parts.gearRight.position.y = -r * 0.7;
-    }
-    if (f.gearIntact?.nose === false) {
-      parts.gearNose.visible = true;
-      parts.gearNose.rotation.x = -0.7;
-      parts.gearNose.position.y = -r * 0.7;
-    }
+    const travel = f.gearExtension ?? Number(f.gear);
+    const fold = (1 - travel * travel * (3 - 2 * travel)) * Math.PI / 2;
+    parts.gearNose.visible = parts.gearLeft.visible = parts.gearRight.visible = travel > .005;
+    parts.gearNose.rotation.x = f.gearIntact?.nose === false ? -1.3 : -fold;
+    parts.gearLeft.rotation.z = f.gearIntact?.left === false ? 1.25 : fold;
+    parts.gearRight.rotation.z = f.gearIntact?.right === false ? -1.25 : -fold;
 
     parts.rudder.rotation.y = f.rudder * D2R;
     parts.elevL.rotation.x = -f.elev * D2R * 0.8; parts.elevR.rotation.x = -f.elev * D2R * 0.8;
@@ -1876,7 +2007,7 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     });
 
     parts.spinners.forEach((sp, i) => {
-      sp.rotation.z += ((f.n1[i] ?? 20) * 0.08);
+      sp.rotation.z = t * (f.n1[i] ?? 20) * .32;
     });
 
     const engLost = f.engineFail.every(Boolean) && !f.tailIntact;
@@ -1981,13 +2112,13 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     const q = new THREE.Quaternion().setFromEuler(g.rotation);
 
     if (view === "CHASE") {
-      const d = Ls * 1.85 * orbitDist.current;
+      const d = Ls * (gl.domElement.clientWidth > gl.domElement.clientHeight ? 1.38 : 1.85) * orbitDist.current;
       const cy = Math.cos(orbitPitch.current);
       const sy = Math.sin(orbitPitch.current);
       const totalHdg = hdg + orbitYaw.current;
       desired = acPos.clone().add(new THREE.Vector3(
         -Math.sin(totalHdg) * d * cy,
-        sy * d + Ls * 0.25,
+        sy * d + Ls * 0.18,
         Math.cos(totalHdg) * d * cy
       ));
       target = acPos.clone().add(new THREE.Vector3(0, Ls * 0.15, 0));
@@ -2018,7 +2149,7 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
       const look = new THREE.Vector3(-half * 0.7, -r * 0.25, -Ls * 0.02).applyQuaternion(q);
       target = desired.clone().add(look);
     } else if (view === "SIDE") {
-      desired = acPos.clone().addScaledVector(right, Ls * 3.2).addScaledVector(fwd, -Ls * 0.6).add(new THREE.Vector3(0, Ls * 0.35, 0));
+      desired = acPos.clone().addScaledVector(right, Ls * (gl.domElement.clientWidth > gl.domElement.clientHeight ? 1.22 : 1.95)).addScaledVector(fwd, Ls * 0.48).add(new THREE.Vector3(0, Ls * 0.35, 0));
       target = acPos.clone();
     } else if (view === "TOWER") {
       desired = towerPos.clone();
@@ -2041,10 +2172,12 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     }
     desired.y = Math.max(desired.y, groundY + (view === "COCKPIT" || view === "TAIL_CAM" ? 1 : 3));
 
+    if (t < cameraTime.current || Math.abs(t-cameraTime.current) > .65) init.current = false;
+    cameraTime.current = t;
     if (!init.current) { camPos.current.copy(desired); camTarget.current.copy(target); init.current = true; }
-    const k = (view === "COCKPIT" || view === "TAIL_CAM" || view === "WING_CAM") ? 1 : view === "TOWER" ? 1 : 0.08;
+    const k = (view === "COCKPIT" || view === "TAIL_CAM" || view === "WING_CAM") ? 1 : view === "TOWER" ? 1 : 1 - Math.exp(-8 * delta);
     camPos.current.lerp(desired, k);
-    camTarget.current.lerp(target, (view === "COCKPIT" || view === "TAIL_CAM" || view === "WING_CAM") ? 1 : 0.25);
+    camTarget.current.lerp(target, (view === "COCKPIT" || view === "TAIL_CAM" || view === "WING_CAM") ? 1 : 1 - Math.exp(-16 * delta));
 
     // =========================================================================
     // ---------- REALISTIC CAMERA VIBRATIONS (COCKPIT, TAIL, WING) ------------
@@ -2097,13 +2230,17 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     const fovT = view === "TOWER" ? THREE.MathUtils.clamp((2 * Math.atan((Ls * 2.2) / dist) * 180) / Math.PI, 2.5, 50) :
                  view === "COCKPIT" ? 70 :
                  view === "CINEMATIC" ? 40 : 45;
-    if (Math.abs(pc.fov - fovT) > 0.05) { pc.fov += (fovT - pc.fov) * 0.2; pc.updateProjectionMatrix(); }
+    if (Math.abs(pc.fov - fovT) > 0.05) { pc.fov += (fovT - pc.fov) * (1-Math.exp(-14*delta)); pc.updateProjectionMatrix(); }
     onCamInfo?.(dist);
   });
 
   return (
     <>
       <primitive object={parts.group} />
+      <mesh ref={shadow}>
+        <planeGeometry />
+        <meshBasicMaterial map={silhouette} transparent depthWrite={false} polygonOffset polygonOffsetFactor={-2} />
+      </mesh>
       <instancedMesh ref={smokeTrail} args={[undefined, undefined, TR]}>
         <sphereGeometry args={[1, 6, 5]} />
         <meshLambertMaterial color="#333" transparent opacity={0.55} depthWrite={false} />
@@ -2146,9 +2283,9 @@ function SceneSetup({ rec }: { rec: FlightRecording }) {
   useEffect(() => {
     const isNight = rec.meta.startTimeUTC ? parseInt(rec.meta.startTimeUTC.slice(0, 2), 10) >= 21 || parseInt(rec.meta.startTimeUTC.slice(0, 2), 10) < 5 : false;
     scene.background = new THREE.Color(isNight ? "#0d1830" : rec.terrain === "ocean" ? "#5fa0e0" : "#7fb2e6");
-    scene.fog = new THREE.Fog(isNight ? "#0d1830" : "#9fc3e8", 3000, 30000);
+    scene.fog = new THREE.Fog(isNight ? "#263652" : "#d4e4ef", 1200, 18500);
     return () => { scene.fog = null; };
-  }, [scene, rec]);
+  }, [scene, rec.terrain, rec.meta.startTimeUTC]);
   return null;
 }
 
@@ -2163,9 +2300,11 @@ export default function Scene3D({ rec, timeRef, view }: { rec: FlightRecording; 
       style={{ background: "#000", cursor: "grab" }}
     >
       <SceneSetup rec={rec} />
-      <ambientLight intensity={isNight ? 0.35 : 0.75} />
-      <directionalLight position={[3000, 6000, 2000]} intensity={isNight ? 0.5 : 1.4} />
-      <hemisphereLight args={["#bcd9ff", "#3d5a2a", isNight ? 0.2 : 0.45]} />
+      <Atmosphere night={isNight} time={timeRef} />
+      <Districts terrain={rec.terrain} elevation={rec.terrainElevation * FT2M} />
+      <ambientLight intensity={isNight ? 0.35 : 0.4} />
+      <directionalLight position={[4900, 3800, -7800]} color="#fff1d7" intensity={isNight ? 0.5 : 2.25} />
+      <hemisphereLight args={["#bcd9ff", "#817a69", isNight ? 0.2 : 0.95]} />
       <Terrain type={rec.terrain} elevM={rec.terrainElevation * FT2M} rec={rec} />
       <FlightPath rec={rec} />
       <AircraftAndCamera rec={rec} timeRef={timeRef} model={model} view={view} />

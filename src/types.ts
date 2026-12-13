@@ -33,6 +33,7 @@ export interface FDRFrame {
   rudder: number;   // deg
   flaps: number;    // deg
   gear: boolean;
+  gearExtension?: number; // normalized strut travel, 1 = locked down
   spoilers: number; // 0..1
   // engines
   n1: number[];     // % per engine

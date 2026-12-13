@@ -114,7 +114,7 @@ const SIM_PRESETS: SimPreset[] = [
     aircraft: "A300",
     terrain: "airport",
     terrainElevation: 0,
-    initial: { alt: 10, ias: 0, hdg: 0, x: 0, y: -1800, flaps: 15, gear: true, ap: false, throttle: 0.0, pitch: 0.0 },
+    initial: { alt: 10, ias: 0, hdg: 0, x: 0, y: 80, flaps: 15, gear: true, ap: false, throttle: 0.0, pitch: 0.0 },
     description: "Holding on runway 36. Advance throttles to 100%, rotate at 145 kts, retract landing gear once positive rate established.",
   },
   {
@@ -315,7 +315,7 @@ export default function App() {
           simCmdRef.current.gear = next;
           simEventsRef.current.push({
             t: simTimeRef.current,
-            text: next ? "LANDING GEAR DOWN" : "LANDING GEAR RETRACTED",
+            text: next ? "GEAR DOWN SELECTED" : "GEAR UP SELECTED",
             severity: "info",
           });
           return next;
@@ -521,6 +521,7 @@ export default function App() {
     return sampleAt(rec, uiTime);
   }, [rec, uiTime]);
 
+  const gearStatus = frame?.gear ? "DOWN" : (frame?.gearExtension ?? 0) > 0.001 ? "TRANSIT" : "UP";
   const engines = rec?.meta.engines ?? frame?.n1.length ?? 2;
   const crashDt = rec?.crashTime !== undefined ? uiTime - rec.crashTime : -1;
   const pastEvents = rec ? rec.events.filter((e) => e.t <= uiTime + 1e-6) : [];
@@ -729,7 +730,7 @@ export default function App() {
                     AOA {frame.aoa.toFixed(1)}°  V/S {Math.round(frame.vs)} FPM  IAS {Math.round(frame.ias)} KTS
                   </div>
                   <div>
-                    FLAPS {Math.round(frame.flaps)}°  GEAR {frame.gear ? "DOWN" : "UP"}  {frame.ap ? "A/P CMD" : "MANUAL"}
+                    FLAPS {Math.round(frame.flaps)}°  GEAR {gearStatus}  {frame.ap ? "A/P CMD" : "MANUAL"}
                   </div>
                   {frame.landingQuality && (
                     <div
@@ -823,7 +824,7 @@ export default function App() {
                       {appMode === "SIMULATOR" ? "AVIONICS" : "NTSB"}
                     </div>
                     <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 mt-1">
-                      <StatusLight label="GEAR" on={frame.gear} text={frame.gear ? "DOWN" : "UP"} offColor="#555" />
+                      <StatusLight label="GEAR" on={frame.gear} text={gearStatus} offColor="#555" />
                       <StatusLight label="A/P" on={frame.ap} text={frame.ap ? "CMD" : "OFF"} />
                       <StatusLight label="FLAP" on={frame.flaps > 0.5} text={String(Math.round(frame.flaps))} color="#33ff55" />
                       <StatusLight label="A/T" on={frame.at} text={frame.at ? "SPD" : "OFF"} />
@@ -1100,7 +1101,7 @@ export default function App() {
                     simCmdRef.current.gear = next;
                     simEventsRef.current.push({
                       t: simTimeRef.current,
-                      text: next ? "LANDING GEAR DOWN" : "LANDING GEAR RETRACTED",
+                      text: next ? "GEAR DOWN SELECTED" : "GEAR UP SELECTED",
                       severity: "info",
                     });
                     return next;
@@ -1108,7 +1109,7 @@ export default function App() {
                 }}
                 title="Key G"
               >
-                GEAR: {simGear ? "DOWN" : "UP"}
+                GEAR CMD: {simGear ? "DOWN" : "UP"}
               </button>
 
               {/* Speedbrakes / Spoilers Toggle */}

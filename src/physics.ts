@@ -19,10 +19,12 @@ const angDiff = (a: number, b: number) => {
   return d;
 };
 
+export const shoreline = (x: number) => -14000 - x + Math.sin(x / 2100) * 900 + Math.sin(x / 610) * 260;
+
 export function isOverWater(x: number, y: number, terrain: TerrainType): boolean {
   if (terrain === "ocean") return true;
   if (terrain === "coastal") {
-    if (x + y < -14000) return true;
+    if (y < shoreline(x)) return true;
     if (Math.hypot(x - 16000, y - 17000) < 4500) return true;
   }
   return false;
@@ -40,6 +42,7 @@ export interface SimState {
   // surfaces (deg)
   elev: number; ail: number; rud: number; flaps: number; spoilers: number;
   gear: boolean;
+  gearExtension: number;
   n1: number[];
   failed: boolean[];
   // Piece-by-piece structural infrastructure
@@ -84,8 +87,10 @@ export interface Command {
   columnOsc?: { amp: number; period: number; t0: number };
 }
 
-function airDensity(altM: number) {
-  return 1.225 * Math.pow(1 - 2.25577e-5 * Math.max(0, altM), 4.2559);
+export function airDensity(altM: number) {
+  const h = clamp(altM, -500, 25000);
+  const lower = 1.225 * Math.pow(1 - 2.25577e-5 * Math.min(h, 11000), 4.2559);
+  return lower * Math.exp(-Math.max(0, h - 11000) / 6342);
 }
 
 function bodyFromNed(vn: number, ve: number, vd: number, phi: number, theta: number, psi: number) {
@@ -108,29 +113,32 @@ function nedFromBody(x: number, y: number, z: number, phi: number, theta: number
   return { n, e, d };
 }
 
-export function createInitialSimState(ac: AircraftModel, init: ScriptInitial, _terrainElevFt = 0): SimState {
-  const V0 = init.ias * KT2MS;
+export function createInitialSimState(ac: AircraftModel, init: ScriptInitial, terrainElevFt = 0): SimState {
   const rho0 = airDensity(init.alt * FT2M);
-  const qbar0 = 0.5 * rho0 * V0 * V0;
+  // IAS is approximated as equivalent airspeed throughout the dynamics.
+  const V0 = Math.max(0, init.ias) * KT2MS * Math.sqrt(1.225 / rho0);
+  const parked = init.ias === 0 && init.gear && init.alt - terrainElevFt < 30;
+  // Trim at a flying speed even when the actual initial velocity is zero.
+  const qbar0 = 0.5 * 1.225 * (Math.max(130, init.ias) * KT2MS) ** 2;
   const flaps0 = init.flaps ?? 0;
   const clNeeded = (ac.mass * G) / (qbar0 * ac.wingArea);
   const FLAP_CL = 0.03;
   const alphaTrim = (clNeeded - ac.cl0 - flaps0 * FLAP_CL) / ac.clAlpha;
   const cdTrim = ac.cd0 + ac.k * clNeeded * clNeeded + flaps0 * 0.0015 + ((init.gear ?? false) ? 0.02 : 0);
   const dragTrim = cdTrim * qbar0 * ac.wingArea;
-  const thrTrim = clamp(Math.sqrt(dragTrim / (ac.engines * ac.maxThrust * (rho0 / 1.225))), 0.05, 1);
+  const thrTrim = parked ? 0 : clamp(Math.sqrt(dragTrim / (ac.engines * ac.maxThrust * (rho0 / 1.225))), 0.05, 1);
 
   const psi0 = init.hdg * D2R;
   const theta0 = (init.pitch ?? alphaTrim * R2D) * D2R;
   const gamma0 = theta0 - alphaTrim;
 
   return {
-    n: init.y ?? 0, e: init.x ?? 0, d: -init.alt * FT2M,
+    n: init.y ?? 0, e: init.x ?? 0, d: parked ? -(terrainElevFt * FT2M + ac.span * 0.104) : -init.alt * FT2M,
     vn: V0 * Math.cos(gamma0) * Math.cos(psi0), ve: V0 * Math.cos(gamma0) * Math.sin(psi0), vd: -V0 * Math.sin(gamma0),
     phi: (init.roll ?? 0) * D2R, theta: theta0, psi: psi0,
     p: 0, q: 0, r: 0,
     elev: 0, ail: 0, rud: 0, flaps: flaps0, spoilers: 0,
-    gear: init.gear ?? false,
+    gear: init.gear ?? false, gearExtension: init.gear ? 1 : 0,
     n1: Array(ac.engines).fill(20 + 80 * thrTrim),
     failed: Array(ac.engines).fill(false),
     tailIntact: true,
@@ -152,7 +160,7 @@ export function createInitialSimState(ac: AircraftModel, init: ScriptInitial, _t
     fire: false,
     hasFireball: false,
     hasSparks: false,
-    onGround: false,
+    onGround: Boolean(parked),
     crashed: false,
     ap: init.ap ?? true,
     at: init.ap ?? true,
@@ -186,7 +194,12 @@ export function stepSim(
   const altM = -st.d;
   const rho = airDensity(altM);
   const isWater = isOverWater(st.e, st.n, terrain);
-  const gearH = ac.span * 0.08;
+  if (!st.crashed && !st.onGround) {
+    const target = cmd.gear ? 1 : 0;
+    st.gearExtension += clamp(target - st.gearExtension, -dt / 6, dt / 7);
+    st.gear = st.gearExtension >= 0.99999;
+  }
+  const gearH = ac.span * 0.104;
   const bellyH = ac.span * 0.035;
   const hasWorkingGear = st.gear && (st.gearIntact.left || st.gearIntact.right);
   const contactAlt = groundM + (isWater ? (hasWorkingGear ? gearH * 0.4 : bellyH * 0.3) : (hasWorkingGear ? gearH : bellyH));
@@ -282,9 +295,9 @@ export function stepSim(
   // ---------- NORMAL / CONTROLLED IN-FLIGHT AERODYNAMICS -------------------
   // =========================================================================
   const { u, v, w } = bodyFromNed(st.vn, st.ve, st.vd, st.phi, st.theta, st.psi);
-  const V = Math.max(1, Math.hypot(u, v, w));
+  const V = Math.hypot(u, v, w);
   const alpha = Math.atan2(w, Math.max(1, u));
-  const beta = Math.asin(clamp(v / V, -1, 1));
+  const beta = Math.asin(clamp(v / Math.max(V, 0.01), -1, 1));
   const qbar = 0.5 * rho * V * V;
   const iasKt = V * Math.sqrt(rho / 1.225) * MS2KT;
   const qratio = clamp(qbar / 10000, 0.02, 3);
@@ -339,7 +352,6 @@ export function stepSim(
   st.rud = (st.tailIntact && st.rudderIntact) ? move(st.rud, rudCmd, 60) : 0;
   st.flaps = move(st.flaps, cmd.flaps, 2.5);
   st.spoilers = move(st.spoilers, cmd.spoilers, 1.8);
-  st.gear = cmd.gear;
 
   // ---------- Engines ----------
   let thrust = 0;
@@ -391,7 +403,7 @@ export function stepSim(
   const machTuck = mach > 0.82 ? -0.85 * (mach - 0.82) * qratio : 0;
   const geInduced = h_span < 1.0 ? Math.max(0.42, (16 * h_span * h_span) / (1 + 16 * h_span * h_span)) : 1.0;
   const noseDrag = st.noseIntact ? 0 : 0.04;
-  const cd = ac.cd0 + noseDrag + cdWave + ac.k * cl * cl * geInduced + st.flaps * 0.0015 + (st.gear ? 0.02 : 0) + st.spoilers * 0.06 + 0.05 * clamp((alphaDeg - alphaStall) / 3, 0, 1) + (st.tailIntact ? 0 : 0.015) + Math.abs(beta) * 0.1;
+  const cd = ac.cd0 + noseDrag + cdWave + ac.k * cl * cl * geInduced + st.flaps * 0.0015 + 0.02 * st.gearExtension + st.spoilers * 0.06 + 0.05 * clamp((alphaDeg - alphaStall) / 3, 0, 1) + (st.tailIntact ? 0 : 0.015) + Math.abs(beta) * 0.1;
 
   let wingLiftFactor = 1.0;
   if (!st.leftWingIntact) wingLiftFactor -= 0.48;
@@ -536,7 +548,7 @@ export function stepSim(
   const sinkRateFpm = st.vd * M2FT * 60;
   const gs = Math.hypot(st.vn, st.ve) * MS2KT;
 
-  if (st.onGround && -st.d > contactAlt + 0.6 && -st.vd > 1.8) {
+  if (st.onGround && !isWater && hasWorkingGear && acc.d + G < 0 && st.vd < 0) {
     st.onGround = false;
     st.floatingOnWater = false;
     st.hasWaterSpray = false;
@@ -681,18 +693,25 @@ export function stepSim(
       st.p = 0;
 
       const pitchRest = !st.gearIntact.nose ? -3 * D2R : 0;
-      st.theta = Math.max(pitchRest, (st.theta - pitchRest) * 0.94 + pitchRest);
-      st.q = 0;
+      if (hasWorkingGear && !isWater && column > 0 && iasKt > 65) {
+        st.q = clamp(st.q, 0, 4 * D2R);
+        st.theta = clamp(st.theta, pitchRest, 12 * D2R);
+      } else {
+        st.theta = pitchRest + Math.max(0, st.theta - pitchRest) * Math.exp(-3 * dt);
+        st.q = 0;
+      }
 
       const speed = Math.hypot(st.vn, st.ve);
-      let decel = 2.4;
+      // Rolling resistance scales with the load remaining on the wheels.
+      const normal = Math.max(0, G + acc.d);
+      let decel = 0.022 * normal;
 
       if (isWater) {
         decel = 8.5 + speed * 0.06;
         st.hasWaterSpray = speed > 2.5;
         st.hasSparks = false;
       } else {
-        if (st.spoilers > 0.5) decel += 1.8;
+        decel += 0.36 * normal * st.spoilers;
         if (!hasWorkingGear || st.landingQuality === "BELLY_SLIDE" || st.landingQuality === "CRASH_LANDING" || st.landingQuality === "HARD") {
           decel += 3.8;
           st.hasSparks = speed > 1.5;
@@ -704,7 +723,7 @@ export function stepSim(
       st.r *= 0.88;
       if (ns > 1) st.psi = Math.atan2(st.ve, st.vn);
 
-      if (ns < 0.5) {
+      if (ns < 0.5 && thrust / ac.mass <= decel) {
         st.vn = 0; st.ve = 0;
         st.hasSparks = false;
         st.hasWaterSpray = false;
@@ -734,7 +753,7 @@ export function stepSim(
     pitch: st.theta * R2D, roll: st.phi * R2D, hdg: wrap360(st.psi * R2D),
     aoa: alphaDeg, beta: beta * R2D,
     column: st.ap ? st.elev / 25 : column, wheel: st.ap ? st.ail / 20 : wheel, pedal: st.ap ? 0 : pedal,
-    elev: st.elev, ail: st.ail, rudder: st.rud, flaps: st.flaps, gear: st.gear, spoilers: st.spoilers,
+    elev: st.elev, ail: st.ail, rudder: st.rud, flaps: st.flaps, gear: st.gear, gearExtension: st.gearExtension, spoilers: st.spoilers,
     n1: st.n1.map((n) => +n.toFixed(1)),
     ff: st.n1.map((n, i) => (st.failed[i] || st.engineDetached?.[i] || !st.enginesAttached ? 0 : Math.round(300 + Math.pow((n - 20) / 80, 2) * (ac.maxThrust / 25)))),
     tla: st.n1.map((n) => clamp((n - 20) / 80, 0, 1)),
@@ -1053,6 +1072,7 @@ export function sampleAt(rec: FlightRecording, t: number): FDRFrame {
     aoa: l(a.aoa, b.aoa), beta: l(a.beta, b.beta),
     column: l(a.column, b.column), wheel: l(a.wheel, b.wheel), pedal: l(a.pedal, b.pedal),
     elev: l(a.elev, b.elev), ail: l(a.ail, b.ail), rudder: l(a.rudder, b.rudder), flaps: l(a.flaps, b.flaps), spoilers: l(a.spoilers, b.spoilers),
+    gearExtension: l(a.gearExtension ?? Number(a.gear), b.gearExtension ?? Number(b.gear)),
     n1: a.n1.map((v, i) => l(v, b.n1[i] ?? v)), nz: l(a.nz, b.nz), ny: l(a.ny, b.ny), nx: l(a.nx, b.nx),
   };
 }
