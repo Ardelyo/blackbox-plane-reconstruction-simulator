@@ -1,3 +1,4 @@
+import { stallAngle } from "./physics";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Scene3D, { type ViewMode } from "./components/Scene3D";
 import JsonLoader from "./components/JsonLoader";
@@ -146,6 +147,9 @@ const SIM_PRESETS: SimPreset[] = [
 ];
 
 export default function App() {
+  const [deck, setDeck] = useState("Flight");
+  const simClock = useRef({ remainder: 0, ticks: 0 });
+  const stick = useRef({ wheel: 0, column: 0, pedal: 0 });
   const [appMode, setAppMode] = useState<"REPLAY" | "SIMULATOR">("REPLAY");
 
   // ---------- Replay state ----------
@@ -221,7 +225,9 @@ export default function App() {
     }
 
     simStateRef.current = st;
+    simClock.current = { remainder: 0, ticks: 0 };
     simTimeRef.current = 0;
+    stick.current = { wheel: 0, column: 0, pedal: 0 };
     simCmdRef.current = {
       column: 0,
       wheel: 0,
@@ -389,7 +395,7 @@ export default function App() {
     let raf = 0;
     let last = performance.now();
     let lastUi = 0;
-    let recordSub = 0;
+
 
     const loop = (now: number) => {
       const realDt = Math.min(0.08, (now - last) / 1000);
@@ -438,21 +444,22 @@ export default function App() {
         }
 
         // Apply joystick/keyboard inputs
-        simCmdRef.current.column = col;
-        simCmdRef.current.wheel = whl;
-        simCmdRef.current.pedal = ped;
+        simCmdRef.current.column = col || stick.current.column;
+        simCmdRef.current.wheel = whl || stick.current.wheel;
+        simCmdRef.current.pedal = ped || stick.current.pedal;
 
         // Step physics at fixed dt slices
         const ac = AIRCRAFT[simModelKey] ?? AIRCRAFT.A320;
         const groundM = (simRec?.terrainElevation ?? 0) * FT2M;
         const stepDt = 0.02;
-        let remaining = realDt;
+        const clock = simClock.current;
+        clock.remainder += realDt;
 
         let latestFrame: FDRFrame | null = null;
-        while (remaining > 0.005) {
-          const dt = Math.min(stepDt, remaining);
-          remaining -= dt;
-          simTimeRef.current += dt;
+        while (clock.remainder + 1e-9 >= stepDt) {
+          const dt = stepDt;
+          clock.remainder -= dt;
+          simTimeRef.current = ++clock.ticks * dt;
 
           const { frame } = stepSim(
             simStateRef.current,
@@ -468,9 +475,7 @@ export default function App() {
           );
           latestFrame = frame;
 
-          recordSub++;
-          if (recordSub >= 5) {
-            recordSub = 0;
+          if (clock.ticks % 5 === 0) {
             simFramesRef.current.push(frame);
             if (simFramesRef.current.length > 3600) simFramesRef.current.shift();
           }
@@ -500,7 +505,7 @@ export default function App() {
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [appMode, replayRec, simModelKey, simRec?.terrainElevation]);
+  }, [appMode, replayRec, simModelKey, simTerrain, simRec?.terrainElevation]);
 
   const seek = useCallback((t: number) => {
     if (appMode === "REPLAY" && replayRec) {
@@ -548,18 +553,18 @@ export default function App() {
   };
 
   return (
-    <div className="h-full w-full flex flex-col bg-[#3b3d42] select-none text-white">
+    <div className="station h-full w-full flex flex-col bg-[#3b3d42] select-none text-white">
       {/* ---------- Window Title ---------- */}
       <div className="win-title shrink-0">
         <span className="w-3 h-3 bg-[#c0c0c0] inline-block border border-black" />
-        <span className="truncate">NTSB_Reconstruction.exe — {rec?.meta.title ?? "..."}</span>
+        <span className="truncate">BLACKBOX  /  Flight Analysis Workstation — {rec?.meta.title ?? "..."}</span>
         <span className="ml-auto text-[10px] font-normal opacity-80 hidden md:inline">
           {appMode === "SIMULATOR" ? "REAL-TIME FLIGHT SIMULATOR MODE v3.0" : "FLIGHT DATA RECORDER ANIMATION SYSTEM v2.1"}
         </span>
       </div>
 
       {/* ---------- Mode Switcher & Toolbars ---------- */}
-      <div className="flex items-center gap-2 px-2 py-1 bg-[#c0c0c0] border-b-2 border-[#404040] shrink-0 flex-wrap">
+      <div className="toolbar flex items-center gap-2 px-2 py-1 bg-[#c0c0c0] border-b-2 border-[#404040] shrink-0 flex-wrap">
         {/* Mode Buttons */}
         <div className="flex border border-[#555] rounded-none bg-[#999] p-0.5 gap-0.5">
           <button
@@ -570,7 +575,7 @@ export default function App() {
           </button>
           <button
             className={`btn95 text-[11px] ${appMode === "SIMULATOR" ? "active !bg-[#0b5c19] !text-white font-bold" : "!bg-[#d4edd8]"}`}
-            onClick={() => setAppMode("SIMULATOR")}
+            onClick={() => { setDeck("Controls"); setAppMode("SIMULATOR"); }}
           >
             ✈ PLAYABLE SIMULATOR
           </button>
@@ -694,14 +699,14 @@ export default function App() {
       {rec && frame && (
         <>
           {/* ---------- Main Viewport Area ---------- */}
-          <div className="flex-1 min-h-0 flex gap-1 p-1">
+          <div className="workspace flex-1 min-h-0 flex gap-1 p-1">
             {/* Left column: 3D viewport + bottom strip */}
             <div className="flex-1 min-w-0 flex flex-col gap-1">
               {/* Viewport */}
               <div className="flex-1 min-h-0 bezel relative overflow-hidden scanlines">
                 <div className="win-title !py-0 text-[10px]">
                   <span>
-                    {appMode === "SIMULATOR" ? "MANUAL_SIMULATOR_COCKPIT" : `NTSB_${(rec.meta.flight || "FDR").replace(/\s/g, "")}_Animation`} — {view} VIEW
+                    {appMode === "SIMULATOR" ? "MANUAL FLIGHT" : `REPLAY / ${rec.meta.flight || "FDR"}`} — {view} VIEW
                   </span>
                   <span className="ml-auto font-normal">
                     {rec.terrain.toUpperCase()} · GND {rec.terrainElevation} FT · {appMode === "SIMULATOR" ? "REAL-TIME MANUAL FLIGHT" : "FDR PLAYBACK"}
@@ -711,8 +716,10 @@ export default function App() {
                   <Scene3D rec={rec} timeRef={timeRef} view={view} />
                 </div>
 
+                <Envelope aoa={frame.aoa} limit={stallAngle(AIRCRAFT[rec.model] ?? AIRCRAFT.A300, frame.flaps)}
+                  nz={frame.nz} ias={frame.ias} />
                 {/* HUD overlays */}
-                <div className="absolute top-6 left-2 text-[11px] font-mono text-[#33ff55] leading-tight drop-shadow-[0_0_2px_#000]">
+                <div className="telemetry absolute top-6 left-2 text-[11px] font-mono text-[#33ff55] leading-tight drop-shadow-[0_0_2px_#000]">
                   <div>T+{fmtT(uiTime)}</div>
                   <div>
                     PITCH {frame.pitch >= 0 ? "+" : ""}{frame.pitch.toFixed(1)}°  ROLL {frame.roll >= 0 ? "R" : "L"}
@@ -792,7 +799,16 @@ export default function App() {
               </div>
 
               {/* Bottom strip */}
-              <div className="h-[230px] shrink-0 flex gap-1">
+              <nav className="deck-tabs" aria-label="Instrument panels">
+                {["Flight", "Controls", "Systems", "Events"].map(name => (
+                  <button key={name} aria-pressed={deck === name} onClick={() => {
+                    stick.current = { wheel: 0, column: 0, pedal: 0 };
+                    setDeck(name);
+                  }}>{name}</button>
+                ))}
+                <span>{rec.model} / {Math.round(frame.ias)} KT / {Math.round(frame.alt)} FT</span>
+              </nav>
+              <div data-deck={deck} className="rack h-[230px] shrink-0 flex gap-1">
                 {/* Clock / NTSB / status */}
                 <div className="w-[230px] flex flex-col gap-1 shrink-0">
                   <div className="bezel px-2 py-1 flex flex-col justify-center">
@@ -827,8 +843,8 @@ export default function App() {
                     onInteractiveMove={
                       appMode === "SIMULATOR"
                         ? (wheel, column) => {
-                            simCmdRef.current.wheel = wheel;
-                            simCmdRef.current.column = column;
+                            stick.current.wheel = wheel;
+                            stick.current.column = column;
                           }
                         : undefined
                     }
@@ -848,7 +864,7 @@ export default function App() {
                     onPedalMove={
                       appMode === "SIMULATOR"
                         ? (pedal) => {
-                            simCmdRef.current.pedal = pedal;
+                            stick.current.pedal = pedal;
                           }
                         : undefined
                     }
@@ -866,7 +882,11 @@ export default function App() {
                 </Bezel>
 
                 {/* Event log */}
-                <Bezel title="EVENT LOG" className="flex-1 min-w-[160px]">
+                {deck === "Flight" ? (
+                  <Bezel title="ALTITUDE  /  FT MSL">
+                    <AltitudeTrace frames={rec.frames} time={uiTime} />
+                  </Bezel>
+                ) : <Bezel title="EVENT LOG" className="flex-1 min-w-[160px]">
                   <div className="w-full h-full overflow-hidden p-1 text-[10px] font-mono leading-tight flex flex-col justify-end">
                     {recentEvents.length === 0 && <div className="text-[#777]">— no events —</div>}
                     {recentEvents.map((e, i) => (
@@ -880,12 +900,12 @@ export default function App() {
                       </div>
                     ))}
                   </div>
-                </Bezel>
+                </Bezel>}
               </div>
             </div>
 
             {/* Right column: dials */}
-            <div className="w-[320px] shrink-0 flex flex-col gap-1">
+            <div className="gauges w-[320px] shrink-0 flex flex-col gap-1">
               <div className="grid grid-cols-2 gap-1 h-[160px] shrink-0">
                 <div className="bezel">
                   <Airspeed f={frame} />
@@ -959,7 +979,7 @@ export default function App() {
               <div className="flex-1 relative mx-2 h-6 flex items-center">
                 <input
                   type="range"
-                  className="scrub"
+                  aria-label="Replay time" className="scrub"
                   min={rec.frames[0]?.t ?? 0}
                   max={Math.max(1, rec.duration)}
                   step={0.05}
@@ -1197,6 +1217,51 @@ export default function App() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function Envelope({ aoa, limit, nz, ias }: { aoa: number; limit: number; nz: number; ias: number }) {
+  const margin = limit - aoa;
+  const active = ias > 40;
+  const color = margin <= 0 ? "#ff7970" : margin < 2.5 ? "#ffc658" : "#72f4b9";
+  return (
+    <div className="envelope" title="Angle remaining to modeled stall. Dynamic pressure estimated from IAS.">
+      <header>AOA MARGIN</header>
+      <strong style={{ color: active ? color : "#abb" }}>{active ? margin.toFixed(1) + "°" : "—"}</strong>
+      <div className="scale">
+        <i style={{ width: active ? Math.max(0, Math.min(100, margin / 15 * 100)) + "%" : 0, backgroundColor: color }} />
+      </div>
+      <div>LOAD <b>{nz.toFixed(2)} G</b></div>
+      <div>Q <b>{(0.5 * 1.225 * (ias * 1852 / 3600) ** 2 / 1000).toFixed(1)} kPa</b></div>
+    </div>
+  );
+}
+
+function AltitudeTrace({ frames, time }: { frames: FDRFrame[]; time: number }) {
+  const start = frames[0].t;
+  const end = frames[frames.length - 1].t;
+  const span = Math.max(1, end - start);
+  const trace = useMemo(() => {
+    const points = Math.min(500, frames.length);
+    const samples = Array.from({ length: points }, (_, i) =>
+      frames[Math.round(i * (frames.length - 1) / Math.max(1, points - 1))]);
+    const heights = samples.map(f => f.alt);
+    const low = Math.floor(Math.min(...heights) / 100) * 100;
+    const high = Math.max(low + 100, Math.ceil(Math.max(...heights) / 100) * 100);
+    const path = samples.map(f => [
+      100 * (f.t - start) / span, 95 - 90 * (f.alt - low) / (high - low),
+    ].join(",")).join(" ");
+    return { low, high, path };
+  }, [frames, start, end, span]);
+  return (
+    <div className="trace">
+      <span>{trace.high}</span><span>{trace.low}</span>
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="Altitude history in feet">
+        <polyline points={trace.path} fill="none" stroke="#74ffc1" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+      </svg>
+      <i style={{ left: Math.min(100, Math.max(0, 100 * (time - start) / span)) + "%" }} />
+      <footer><b>{fmtT(start)}</b><b>{fmtT(end)}</b></footer>
     </div>
   );
 }

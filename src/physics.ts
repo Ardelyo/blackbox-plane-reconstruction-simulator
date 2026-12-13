@@ -169,6 +169,10 @@ export function createInitialSimState(ac: AircraftModel, init: ScriptInitial, _t
   };
 }
 
+export function stallAngle(ac: AircraftModel, flaps: number) {
+  return ac.alphaStall + (flaps > 5 ? 1.5 : 0);
+}
+
 export function stepSim(
   st: SimState,
   cmd: Command,
@@ -365,13 +369,13 @@ export function stepSim(
 
   // ---------- Aerodynamics + Ground Effect ----------
   const alphaDeg = alpha * R2D;
-  const alphaStall = ac.alphaStall + (st.flaps > 5 ? 1.5 : 0);
+  const alphaStall = stallAngle(ac, st.flaps);
   const FLAP_CL = 0.03;
   let cl = ac.cl0 + ac.clAlpha * alpha + st.flaps * FLAP_CL - st.spoilers * 0.25;
   let stalled = false;
   if (alphaDeg > alphaStall) {
     stalled = true;
-    const clMax = ac.cl0 + ac.clAlpha * alphaStall * D2R + st.flaps * FLAP_CL;
+    const clMax = ac.cl0 + ac.clAlpha * alphaStall * D2R + st.flaps * FLAP_CL - st.spoilers * 0.25;
     cl = Math.max(clMax * 0.55, clMax - 0.06 * (alphaDeg - alphaStall));
   }
   if (alphaDeg < -10) cl = Math.max(cl, -0.8);
@@ -387,7 +391,7 @@ export function stepSim(
   const machTuck = mach > 0.82 ? -0.85 * (mach - 0.82) * qratio : 0;
   const geInduced = h_span < 1.0 ? Math.max(0.42, (16 * h_span * h_span) / (1 + 16 * h_span * h_span)) : 1.0;
   const noseDrag = st.noseIntact ? 0 : 0.04;
-  const cd = ac.cd0 + noseDrag + cdWave + ac.k * cl * cl * geInduced + st.flaps * 0.0015 + (st.gear ? 0.02 : 0) + st.spoilers * 0.06 + (stalled ? 0.05 : 0) + (st.tailIntact ? 0 : 0.015) + Math.abs(beta) * 0.1;
+  const cd = ac.cd0 + noseDrag + cdWave + ac.k * cl * cl * geInduced + st.flaps * 0.0015 + (st.gear ? 0.02 : 0) + st.spoilers * 0.06 + 0.05 * clamp((alphaDeg - alphaStall) / 3, 0, 1) + (st.tailIntact ? 0 : 0.015) + Math.abs(beta) * 0.1;
 
   let wingLiftFactor = 1.0;
   if (!st.leftWingIntact) wingLiftFactor -= 0.48;

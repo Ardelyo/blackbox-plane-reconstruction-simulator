@@ -194,13 +194,13 @@ export function VBar({ value, min, max, label, unit, color = "#33ff55", center =
   const inDanger = danger && (value < danger[0] || value > danger[1]);
   return (
     <svg viewBox="0 0 64 200" className="h-full" preserveAspectRatio="xMidYMid meet">
-      <text x={W / 2} y={12} textAnchor="middle" fill="#fff" fontSize={9} fontFamily="Arial" fontWeight="bold">{label}</text>
+      <text x={32} y={12} textAnchor="middle" fill="#fff" fontSize={9} fontFamily="Arial" fontWeight="bold">{label}</text>
       <rect x={0} y={20} width={W} height={H} fill="#0a0a0a" stroke="#8a8a8a" />
       <rect x={1} y={Math.min(zero, cur)} width={W - 2} height={Math.abs(zero - cur)} fill={inDanger ? "#ff3030" : color} />
       <line x1={0} x2={W} y1={zero} y2={zero} stroke="#fff" strokeWidth={1} />
       {tickEls}
-      <text x={W / 2} y={188} textAnchor="middle" fill="#ffcc00" fontSize={11} fontFamily="Courier New, monospace" fontWeight="bold">{Math.abs(value) >= 100 ? Math.round(value) : value.toFixed(1)}</text>
-      {unit && <text x={W / 2} y={198} textAnchor="middle" fill="#888" fontSize={7} fontFamily="Arial">{unit}</text>}
+      <text x={30} y={188} textAnchor="middle" fill="#ffcc00" fontSize={11} fontFamily="Courier New, monospace" fontWeight="bold">{Math.abs(value) >= 100 ? Math.round(value) : value.toFixed(1)}</text>
+      {unit && <text x={30} y={198} textAnchor="middle" fill="#888" fontSize={7} fontFamily="Arial">{unit}</text>}
     </svg>
   );
 }
@@ -208,9 +208,10 @@ export function VBar({ value, min, max, label, unit, color = "#33ff55", center =
 // ---------------- Rudder pedal / surface (image-1 style) ----------------
 export function RudderPanel({ f, onPedalMove }: { f: FDRFrame; onPedalMove?: (pedal: number) => void }) {
   const handlePointer = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!onPedalMove || e.buttons !== 1) return;
+    if (!onPedalMove || !e.currentTarget.hasPointerCapture(e.pointerId) || e.buttons !== 1) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const nx = (e.clientX - rect.left) / rect.width;
+    const size = Math.min(rect.width, rect.height);
+    const nx = 0.5 + (e.clientX - rect.left - rect.width / 2) / size;
     const pedal = clamp((nx * 200 - 100) / 80, -1, 1);
     onPedalMove(pedal);
   };
@@ -236,7 +237,13 @@ export function RudderPanel({ f, onPedalMove }: { f: FDRFrame; onPedalMove?: (pe
     <svg
       viewBox="0 0 200 200"
       className="w-full h-full cursor-pointer"
-      onPointerDown={handlePointer}
+      style={{ touchAction: onPedalMove ? "none" : "auto" }}
+      onPointerDown={e => {
+        if (!onPedalMove) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        handlePointer(e);
+      }}
+      onLostPointerCapture={() => onPedalMove?.(0)}
       onPointerMove={handlePointer}
     >
       <text x={100} y={20} textAnchor="middle" fill="#fff" fontSize={18} fontFamily="Arial" fontWeight="bold" letterSpacing={2}>RUDDER:</text>
@@ -255,10 +262,11 @@ export function YokePanel({ f, onInteractiveMove }: { f: FDRFrame; onInteractive
   const cy = 100 - f.column * 55;
 
   const handlePointer = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!onInteractiveMove || e.buttons !== 1) return;
+    if (!onInteractiveMove || !e.currentTarget.hasPointerCapture(e.pointerId) || e.buttons !== 1) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const nx = (e.clientX - rect.left) / rect.width;
-    const ny = (e.clientY - rect.top) / rect.height;
+    const size = Math.min(rect.width, rect.height);
+    const nx = 0.5 + (e.clientX - rect.left - rect.width / 2) / size;
+    const ny = 0.5 + (e.clientY - rect.top - rect.height / 2) / size;
     const wheel = clamp((nx * 200 - 100) / 60, -1, 1);
     const column = clamp(-((ny * 200 - 100) / 55), -1, 1);
     onInteractiveMove(wheel, column);
@@ -268,7 +276,13 @@ export function YokePanel({ f, onInteractiveMove }: { f: FDRFrame; onInteractive
     <svg
       viewBox="0 0 200 200"
       className="w-full h-full cursor-crosshair"
-      onPointerDown={handlePointer}
+      style={{ touchAction: onInteractiveMove ? "none" : "auto" }}
+      onPointerDown={e => {
+        if (!onInteractiveMove) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        handlePointer(e);
+      }}
+      onLostPointerCapture={() => onInteractiveMove?.(0, 0)}
       onPointerMove={handlePointer}
     >
       <text x={100} y={16} textAnchor="middle" fill="#fff" fontSize={11} fontFamily="Arial" fontWeight="bold">CONTROL WHEEL / COLUMN</text>

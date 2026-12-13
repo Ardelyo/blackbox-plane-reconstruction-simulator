@@ -142,3 +142,76 @@ textarea.code {
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: #1a1a1a; }
 ::-webkit-scrollbar-thumb { background: #c0c0c0; border: 2px solid; border-color: #fff #404040 #404040 #fff; }
+
+/* Flight analysis station */
+.station { height:100dvh; --panel:#202a30; --bevel-light:#859399; --bevel-dark:#10181e }
+.station > .win-title { padding:5px 9px; letter-spacing:.7px; background:linear-gradient(90deg,#06234c,#145570); border-bottom:1px solid #011522 }
+.station > .win-title > span:first-child { background:repeating-linear-gradient(120deg,#fac341 0 4px,#141818 4px 7px) }
+.station .bezel { border-width:2px; background:linear-gradient(#29363c,#182127); box-shadow:inset 0 0 0 1px #080f14 }
+.station .ins-title { background:#111c22; color:#b6d4da; letter-spacing:1.6px }
+.station .btn95 { min-height:25px }
+.station .btn95.active { background:#163949; color:#93ffd2 }
+.station :focus-visible { outline:2px solid #ffae29; outline-offset:1px }
+.telemetry,.envelope { background:#061318d9; border:1px solid #829596; padding:6px 8px; pointer-events:none; color:#99ffce; text-shadow:0 1px #000 }
+.envelope { position:absolute; bottom:10px; right:9px; width:124px; font:11px/1.45 'Courier New',monospace; color:#b7d7de }
+.envelope header { letter-spacing:2px }
+.envelope strong { font-size:22px; line-height:1.1 }
+.envelope b { float:right; color:white }
+.scale { background:#34464b; height:6px; margin:3px 0 6px; mask:repeating-linear-gradient(90deg,black 0 5px,transparent 5px 7px) }
+.scale i { display:block; height:100% }
+.rack,.toolbar,.station > div:has(.scrub),.station > .flex-wrap { overflow-x:auto; flex-wrap:nowrap }
+.rack > * { flex-shrink:0 }
+.station > div:has(.scrub) > * { flex-shrink:0 }
+.station > div:has(.scrub) > .relative { min-width:160px }
+.toolbar > * { flex-shrink:0 }
+@media(max-width:1050px),(max-height:650px) {
+  .station { overflow-y:auto }
+  .workspace { flex:none; flex-direction:column }
+  .workspace .scanlines { flex:none; height:clamp(320px,53dvh,560px) }
+  .gauges { width:100%; display:grid; grid-template-columns:repeat(3,1fr); height:180px }
+  .station > .flex-wrap { position:sticky; bottom:0; z-index:4 }
+  .station .btn95,.station .select95 { min-height:40px }
+  .station > .toolbar { position:static }
+  .station > div:has(.scrub) { position:sticky; bottom:0; z-index:4 }
+  .rack { height:242px }
+  .telemetry { font-size:10px; padding:4px }
+  .scanlines .win-title span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+}
+@media(max-width:730px) {
+  .gauges { grid-template-columns:1fr; height:auto }
+  .gauges > .flex-col { height:230px }
+  .envelope { bottom:6px; right:6px; width:110px; padding:4px }
+  .scanlines > .text-lg { top:100px; font-size:12px }
+  .station > .fixed > div { max-height:90dvh; overflow:auto }
+}
+
+.deck-tabs { display:flex; flex:none; gap:2px; background:#121d25; padding:3px 3px 0; border-top:1px solid #829398 }
+.deck-tabs button { flex:1; max-width:130px; background:#37474e; color:#c5d2d7; border:1px outset #708189; border-bottom:0; font:bold 11px Tahoma,Arial,sans-serif; text-transform:uppercase; letter-spacing:.7px; min-height:27px; cursor:pointer }
+.deck-tabs button[aria-pressed=true] { background:#c4cdd0; color:#112941; box-shadow:inset 0 3px #efb942 }
+.deck-tabs span { margin:auto 10px auto auto; font-size:12px; color:#a5ffda }
+.rack > * { display:none; flex:1; min-width:0; width:auto }
+.rack[data-deck=Flight] > :is(:nth-child(1),:nth-child(3),:nth-child(7)),
+.rack[data-deck=Controls] > :is(:nth-child(2),:nth-child(4)),
+.rack[data-deck=Systems] > :is(:nth-child(5),:nth-child(6)),
+.rack[data-deck=Events] > :nth-child(7) { display:flex }
+.rack[data-deck=Flight] > :first-child { flex:0 0 230px }
+.rack[data-deck=Flight] > :nth-child(3) { flex:0 0 185px }
+.rack[data-deck=Events] .truncate { white-space:normal; overflow:auto }
+.rack[data-deck=Events] .overflow-hidden { overflow-y:auto; justify-content:flex-start; padding:10px; font-size:12px }
+.scanlines::after { opacity:.52 }
+@media(max-width:730px) {
+  .deck-tabs button { min-height:40px }
+  .deck-tabs span,.rack[data-deck=Flight] > :nth-child(7) { display:none }
+  .rack[data-deck=Flight] > :first-child { flex:1.35 }
+  .rack[data-deck=Flight] > :nth-child(3) { flex:1 }
+  .rack[data-deck=Controls] { height:clamp(166px,50vw,230px) }
+  .rack[data-deck=Systems] > :nth-child(6) { flex:1.5 }
+  .station .toolbar { scroll-snap-type:x proximity }
+  .toolbar > select { scroll-snap-align:center }
+}
+.trace { position:relative; flex:1; height:74%; margin:0 16px 15px 55px; font:11px "Courier New",monospace; color:#bdd5d7; background:#09171c; border:1px solid #43616a }
+.trace svg { width:100%; height:100%; background-image:linear-gradient(#284043 1px,transparent 1px),linear-gradient(90deg,#284043 1px,transparent 1px); background-size:10% 20% }
+.trace span { position:absolute; right:calc(100% + 6px); top:0 }
+.trace span + span { top:auto; bottom:0 }
+.trace i { position:absolute; top:0; bottom:0; border-left:2px solid #ffc24e }
+.trace footer { display:flex; justify-content:space-between; margin-top:4px }

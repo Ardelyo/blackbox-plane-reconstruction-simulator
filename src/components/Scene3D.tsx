@@ -231,8 +231,13 @@ export function buildAircraft(model: AircraftModel): AircraftParts {
   // 4. Windows & Cheatline
   const windows = new THREE.Group();
   for (const sgn of [-1, 1]) {
-    const win = new THREE.Mesh(new THREE.BoxGeometry(0.12, r * 0.22, L * 0.58), matDark);
-    win.position.set(sgn * r * 0.98, r * 0.35, 0);
+    const count = Math.round(L * 0.58 / 0.78);
+    const win = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 8, 8), matDark, count);
+    for (let i = 0; i < count; i++) {
+      const z = L * 0.58 * (i / (count - 1) - 0.5);
+      win.setMatrixAt(i, new THREE.Matrix4().makeScale(0.11, 0.23, 0.16)
+        .setPosition(sgn * r * 0.94, r * 0.32, z));
+    }
     windows.add(win);
     const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.12, r * 0.28, L * 0.62), matStripe);
     stripe.position.set(sgn * r * 0.995, -r * 0.05, 0);
@@ -292,6 +297,13 @@ export function buildAircraft(model: AircraftModel): AircraftParts {
   const wletR = new THREE.Mesh(new THREE.BoxGeometry(0.12, r * 0.65, cr * 0.3), matStripe);
   wletR.position.set(half, -r * 0.45 + Math.tan(5 * D2R) * half + r * 0.3, teAt(half) - cr * 0.14);
   wingR.add(wletR);
+  for (const side of [-1, 1]) {
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 6),
+      new THREE.MeshBasicMaterial({ color: side < 0 ? 0xff3828 : 0x35ff87 }));
+    lamp.position.copy(side < 0 ? wletL.position : wletR.position);
+    lamp.position.z -= cr * 0.15;
+    (side < 0 ? wingL : wingR).add(lamp);
+  }
 
   // Ailerons, Flaps, Spoilers
   const ailL = mkSurface(half * 0.7, half * 0.95, cr * 0.22, matCtrl);
@@ -489,8 +501,8 @@ function makeTerrainTexture(type: TerrainType, seed = 7): THREE.CanvasTexture {
   const mPerPx = WORLD / N;
 
   const drawLand = () => {
-    ctx.fillStyle = "#3f8a3a"; ctx.fillRect(0, 0, N, N);
-    const greens = ["#4a9a44", "#3b7f36", "#5aa04e", "#6aa356", "#8fa84a", "#a9a34c", "#7c9440", "#5f8f3c", "#c2b25a"];
+    ctx.fillStyle = "#687854"; ctx.fillRect(0, 0, N, N);
+    const greens = ["#687e50", "#526848", "#718655", "#82915e", "#909952", "#aaa15f", "#788246", "#617954", "#bcad77"];
     for (let i = 0; i < 2600; i++) {
       ctx.fillStyle = greens[Math.floor(rnd() * greens.length)];
       const w = 6 + rnd() * 40, h = 6 + rnd() * 40;
@@ -1969,13 +1981,13 @@ function AircraftAndCamera({ rec, timeRef, model, view, onCamInfo }: {
     const q = new THREE.Quaternion().setFromEuler(g.rotation);
 
     if (view === "CHASE") {
-      const d = Ls * 2.6 * orbitDist.current;
+      const d = Ls * 1.85 * orbitDist.current;
       const cy = Math.cos(orbitPitch.current);
       const sy = Math.sin(orbitPitch.current);
       const totalHdg = hdg + orbitYaw.current;
       desired = acPos.clone().add(new THREE.Vector3(
         -Math.sin(totalHdg) * d * cy,
-        sy * d + Ls * 0.45,
+        sy * d + Ls * 0.25,
         Math.cos(totalHdg) * d * cy
       ));
       target = acPos.clone().add(new THREE.Vector3(0, Ls * 0.15, 0));
